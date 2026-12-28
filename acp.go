@@ -134,6 +134,14 @@ func ProbeACP(ctx context.Context) (string, error) {
 	probeCtx, cancel := context.WithTimeout(ctx, acpProbeTimeout)
 	defer cancel()
 
+	return withACP(nil, probeCtx)
+}
+
+// Both paths share the same private working directory, guardian and pipe cleanup.
+// A nil run keeps the existing diagnostic probe and its stricter response limits.
+type acpConversation func(string, *os.File, <-chan acpLineResult) (string, error)
+
+func withACP(run acpConversation, probeCtx context.Context) (string, error) {
 	tempHome, tempHomeCleanup, overrideHome, err := guardianTempHome()
 	if err != nil {
 		return "", fmt.Errorf("acp: create temp dir: %w", err)
@@ -258,6 +266,11 @@ func ProbeACP(ctx context.Context) (string, error) {
 		})
 	}
 	defer cleanup()
+	if run != nil {
+		text, err := run(lease.dir, stdinW, lineCh)
+		graceful = err == nil || errors.Is(err, context.Canceled)
+		return text, err
+	}
 
 	initReq := acpInitRequest{
 		JSONRPC: "2.0",

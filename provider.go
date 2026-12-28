@@ -102,6 +102,9 @@ func Select(ctx context.Context, r Request) (Choice, error) {
 }
 
 func selectWithProgress(ctx context.Context, r Request, phase func(string) error) (Choice, error) {
+	if !validTransport(r.Transport) {
+		return Choice{}, errTransport
+	}
 	if !validRequestFormat(r) {
 		return Choice{}, errors.New("invalid delivery format")
 	}
@@ -109,7 +112,7 @@ func selectWithProgress(ctx context.Context, r Request, phase func(string) error
 		return Choice{}, err
 	}
 	if r.Demo {
-		return Choice{Model: "demo", Remaining: 1}, nil
+		return Choice{Model: "demo", Remaining: 1, Transport: "demo"}, nil
 	}
 	kind := resolveKind(strings.TrimSpace(r.Kind), r.Prompt)
 	if !validKind(kind) {
@@ -142,33 +145,64 @@ func selectWithProgress(ctx context.Context, r Request, phase func(string) error
 		return Choice{}, err
 	}
 
-	return Choice{Model: model, Remaining: rem, Reset: reset}, nil
+	return Choice{Model: model, Remaining: rem, Reset: reset, Transport: r.Transport}, nil
 }
 
 func Execute(ctx context.Context, r Request, c Choice) (string, error) {
+	out, _, _, err := executeRouted(ctx, r, c, nil)
+	return out, err
+}
+func executeRouted(ctx context.Context, r Request, c Choice, notify func(string) error) (string, string, bool, error) {
+	if !validTransport(r.Transport) {
+		return "", "", false, errTransport
+	}
 	usageDest := providerUsageDest(ctx)
 	if usageDest != nil {
 		*usageDest = nil
 	}
 	if err := ctx.Err(); err != nil {
-		return "", err
+		return "", "", false, err
 	}
 	if r.Demo {
 		t := time.NewTimer(providerDemoDelay)
 		defer t.Stop()
 		select {
 		case <-ctx.Done():
-			return "", ctx.Err()
+			return "", "", false, ctx.Err()
 		case <-t.C:
-			return "[demo] offline relay ok", nil
+			return "[demo] offline relay ok", "demo", false, nil
 		}
 	}
 
 	model := strings.TrimSpace(c.Model)
 	if model == "" || strings.HasPrefix(model, "-") || strings.ContainsAny(model, " \t\r\n") {
-		return "", errors.New("invalid model")
+		return "", "", false, errors.New("invalid model")
 	}
 
+	switch r.Format {
+	case "edits":
+		r.Prompt += `
+Return only a JSON array of 1 to 64 edits, each exactly {"path":"relative attached path","old":"unique original substring","new":"replacement"}. Use original non-overlapping ranges, no Markdown.`
+	case "go":
+		r.Prompt += "\nReturn only one complete Go source file, no Markdown fences."
+	case "json":
+		r.Prompt += "\nReturn only one nonempty JSON object or array, no Markdown fences."
+	}
+
+	return routeTransport(ctx, r.Transport, func(ctx context.Context) (string, error) {
+		return executeACP(ctx, r.Prompt, model, notify)
+	}, func(ctx context.Context) (string, error) {
+		if r.Transport == "auto" && notify != nil {
+			if err := notify("cli_fallback"); err != nil {
+				return "", errors.New("failed to save fallback phase")
+			}
+		}
+		return executeCLI(ctx, r, model)
+	})
+}
+
+func executeCLI(ctx context.Context, r Request, model string) (string, error) {
+	usageDest := providerUsageDest(ctx)
 	home, homeCleanup, overrideHome, err := guardianTempHome()
 	if err != nil {
 		return "", errors.New("failed to create temporary directory")
@@ -183,15 +217,6 @@ func Execute(ctx context.Context, r Request, c Choice) (string, error) {
 	}
 	defer lease.cleanupIfOwned()
 
-	switch r.Format {
-	case "edits":
-		r.Prompt += `
-Return only a JSON array of 1 to 64 edits, each exactly {"path":"relative attached path","old":"unique original substring","new":"replacement"}. Use original non-overlapping ranges, no Markdown.`
-	case "go":
-		r.Prompt += "\nReturn only one complete Go source file, no Markdown fences."
-	case "json":
-		r.Prompt += "\nReturn only one nonempty JSON object or array, no Markdown fences."
-	}
 	payload, err := json.Marshal(struct {
 		Prompt string `json:"prompt"`
 	}{Prompt: r.Prompt})

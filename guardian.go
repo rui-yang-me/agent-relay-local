@@ -404,7 +404,7 @@ func guardianRun(args []string) int {
 			guardianWriteStatus(statusW, guardianStatus{Kind: "invalid"})
 			return 1
 		}
-		agyArgs = []string{"acp"}
+		agyArgs = []string{"acp", "--sandbox", "--include-default-customizations=false"}
 		tmpName = args[1]
 		passStdin = true
 	case (len(args) == 2 || len(args) == 3) && args[0] == guardianModeExec:

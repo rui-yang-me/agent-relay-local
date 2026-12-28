@@ -45,6 +45,9 @@ type queueDispatch struct {
 }
 
 func Submit(r Request) (Job, error) {
+	if !validTransport(r.Transport) {
+		return Job{}, errTransport
+	}
 	if !validRequestFormat(r) {
 		return Job{}, errors.New("invalid delivery format")
 	}
@@ -70,7 +73,10 @@ func Submit(r Request) (Job, error) {
 	r.Depends = deps
 
 	var created Job
-	err = queueWithState(true, false, r.Depends, func(_ string, jobs *[]Job, now time.Time) (bool, error) {
+	err = queueWithState(true, false, r.Depends, func(home string, jobs *[]Job, now time.Time) (bool, error) {
+		if e := resolveContinuation(home, &r); e != nil {
+			return false, e
+		}
 		byID := make(map[string]struct{}, len(*jobs))
 		for i := range *jobs {
 			byID[(*jobs)[i].ID] = struct{}{}
@@ -195,6 +201,9 @@ func Retry(id string) (Job, error) {
 			return false, fmt.Errorf("job %s not found", id)
 		}
 		orig := (*jobs)[idx]
+		if orig.Request.Continue != "" {
+			return false, errors.New("continue explicitly from latest ACP job instead of retrying a follow-up")
+		}
 		switch orig.State {
 		case queueStateFailed, queueStateInterrupted, queueStateBlocked, queueStateCanceled:
 		default:
@@ -501,6 +510,10 @@ func queueRunJob(ctx context.Context, home, id string, req Request, doneCh chan<
 		finalOut       string
 		finalUsage     *RelayUsage
 		failure, stage string
+		used           string
+		fallback       bool
+		acpj           acpJob
+		executionMS    int64
 	)
 
 	func() {
@@ -551,6 +564,13 @@ func queueRunJob(ctx context.Context, home, id string, req Request, doneCh chan<
 					canceled = true
 					return nil
 				}
+				if req.Continue != "" {
+					prev, ok, e := storeQueueReadSummaryIfExists(home, req.Continue)
+					if e != nil || !ok || prev.Job.Session == "" || prev.Job.Request.Workspace != req.Workspace || req.Transport != "acp" {
+						return errContinuation
+					}
+					acpj.resume = prev.Job.Session
+				}
 				if model != "" {
 					jobs[i].Phase, jobs[i].PhaseAt = "executing", now
 					jobs[i].Model = model
@@ -572,12 +592,22 @@ func queueRunJob(ctx context.Context, home, id string, req Request, doneCh chan<
 			return
 		}
 		stage = "executing"
-		execCtx := withRelayUsage(ctx, &finalUsage)
-		out, err := Execute(execCtx, queueCloneRequest(req), choice)
+		acpj.checkpoint = func(sid string) error { return saveACPSession(home, id, sid) }
+		execCtx := context.WithValue(withRelayUsage(ctx, &finalUsage), acpJobKey{}, &acpj)
+		execStart := time.Now()
+		out, transport, fellBack, err := executeRouted(execCtx, queueCloneRequest(req), choice, func(next string) error {
+			stage = next
+			return markPhase(home, id, next)
+		})
+		executionMS = time.Since(execStart).Milliseconds()
+		used, fallback = transport, fellBack
 		if err != nil {
 			finalState = queueStateFailed
 			finalModel = model
 			failure = diagnoseError(err)
+			if errors.Is(err, errACPInterrupted) {
+				finalState = queueStateInterrupted
+			}
 			finalMsg = err.Error()
 			return
 		}
@@ -608,6 +638,9 @@ func queueRunJob(ctx context.Context, home, id string, req Request, doneCh chan<
 				return nil
 			}
 			found = true
+			jobs[i].UsedTransport, jobs[i].Fallback = used, fallback
+			jobs[i].Recovered = acpj.recovered
+			jobs[i].ExecutionMS = executionMS
 			if jobs[i].Cancel || ctx.Err() == context.Canceled {
 				jobs[i].State = queueStateCanceled
 				jobs[i].Cancel = true

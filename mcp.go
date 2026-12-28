@@ -428,7 +428,7 @@ func mcpHandleToolsCall(id json.RawMessage, rawParams json.RawMessage, hasParams
 func mcpCallSubmit(id json.RawMessage, args map[string]json.RawMessage) *mcpResponse {
 	for k := range args {
 		switch k {
-		case "prompt", "demo", "kind", "model", "depends", "format":
+		case "prompt", "demo", "kind", "model", "depends", "format", "transport", "continue":
 		default:
 			return mcpRPCErrorResponse(id, mcpErrInvalidParams, fmt.Sprintf("unknown argument %q", k))
 		}
@@ -443,10 +443,25 @@ func mcpCallSubmit(id json.RawMessage, args map[string]json.RawMessage) *mcpResp
 	}
 
 	req := Request{
-		Prompt: prompt,
-		Kind:   "auto",
+		Transport: defaultTransport,
+		Prompt:    prompt,
+		Kind:      "auto",
 	}
 
+	if raw, ok := args["continue"]; ok {
+		v, e := mcpDecodeString(raw)
+		if e != nil || !queueValidID(v) {
+			return mcpRPCErrorResponse(id, mcpErrInvalidParams, "invalid continue")
+		}
+		req.Continue = v
+	}
+	if raw, ok := args["transport"]; ok {
+		v, e := mcpDecodeString(raw)
+		if e != nil || !validTransport(v) || v == "" {
+			return mcpRPCErrorResponse(id, mcpErrInvalidParams, "invalid transport")
+		}
+		req.Transport = v
+	}
 	if raw, ok := args["format"]; ok {
 		v, e := mcpDecodeString(raw)
 		if e != nil || !validFormat(v) {
@@ -608,7 +623,9 @@ func mcpToolDefinitions() []mcpTool {
 						Type:        "boolean",
 						Description: "Run in demo mode without invoking an external provider.",
 					},
-					"format": {Type: "string", Description: "Required result format. Validates without running generated code.", Enum: []string{"text", "json", "go"}},
+					"continue":  {Type: "string", Description: "Previous Relay job ID in the same workspace, requires transport acp."},
+					"transport": {Type: "string", Description: "Execution transport. Default auto. Tries ACP first, falls back to CLI only on confirmed incompatibility before prompt submission.", Enum: []string{"cli", "acp", "auto"}},
+					"format":    {Type: "string", Description: "Required result format. Validates without running generated code.", Enum: []string{"text", "json", "go"}},
 					"kind": {
 						Type:        "string",
 						Description: "Job complexity. Defaults to auto based on task description.",

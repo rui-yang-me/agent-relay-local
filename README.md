@@ -26,14 +26,15 @@ id="替换为上一条命令返回的任务ID"
 
 ```text
 relay help
-relay submit [-demo] [-format text|json|go|edits] [-kind auto|light|standard|design|complex] [-model id] [-workspace dir] [-after id,id] [-file path]... [prompt]
-relay plan [-demo] [-format text|json|go|edits] [-kind auto|light|standard|design|complex] [-model id] [-workspace dir] [-after id,id] [-file path]... [prompt]
+relay submit [-demo] [-transport cli|acp|auto] [-continue jobID] [-format text|json|go|edits] [-kind auto|light|standard|design|complex] [-model id] [-workspace dir] [-after id,id] [-file path]... [prompt]
+relay plan [-demo] [-transport cli|acp|auto] [-continue jobID] [-format text|json|go|edits] [-kind auto|light|standard|design|complex] [-model id] [-workspace dir] [-after id,id] [-file path]... [prompt]
 relay status <id>
 relay list
 relay result <id>
 relay cancel <id>
 relay retry <id>
 relay accept <id>
+relay compare CLI_ID ACP_ID
 relay stats
 relay gc
 relay acp-probe
@@ -55,6 +56,42 @@ relay mcp
 - **协议探测**：执行 `./relay acp-probe` 仅做 ACP 协议握手协商探测，不运行任务、不消耗额度。
 - **取消与恢复**：任务状态包括 `queued`、`running`、`succeeded`、`failed`、`blocked`、`interrupted`、`canceled`。取消、失败或强制中断的任务不会自动重放，且强制中断不保证远端不计费；可执行 `./relay cancel "$id"` 取消，或用 `./relay retry "$id"` 手动重试（会生成新的任务 ID，保留原记录；重试需要原输入，若原输入已清理则无法重试）。
 - **验收、统计与清理**：成功任务可执行 `./relay accept "$id"` 显式验收（清理原输入，保留结果）；`./relay stats` 查看本地按模型聚合统计（含可用 Token）与目录字节占用（Antigravity 原生会话目录仅统计大小，绝不自动删除）；`./relay gc` 手动强制执行清理。结果过期后执行 `./relay result "$id"` 会报错。
+
+## 通过 ACP 执行任务
+
+新提交的 CLI 与 MCP 任务默认使用 `auto`。省略通道参数即可优先使用 ACP。选模与通道分别决策。升级前先等旧队列排空，重启常驻 MCP 客户端加载新版。
+
+```bash
+# 与旧版并行试用时，在当前终端单独指定队列，避免旧 worker 忽略 transport。
+export RELAY_HOME="$HOME/.agent-relay-local-acp"
+./relay acp-probe
+./relay plan -transport acp -kind standard "检查版本差异"
+./relay submit -transport acp -format json '返回包含 ok 为 true 的 JSON 对象'
+./relay submit -transport auto -kind complex '分析输入材料中的并发时序'
+```
+
+| transport | 选择 |
+|---|---|
+| cli | 沿用原有 agy 单次命令。历史任务没有该字段时同样使用 CLI |
+| acp | 只用 ACP，失败直接报告 |
+| auto（默认） | 先走 ACP，只有提交提示前明确发现协议、必要方法或目标模型不支持，才用同一模型转 CLI 一次 |
+
+`plan` 预览选模与额度，不启动 ACP 会话。执行时用独立的沙箱目录，默认按任务新建会话，只传文字和用户附加的文件快照，拒绝权限和工具请求。仅拼接当前会话的回复正文，不保存思考内容。收到完整结束信号后进入相同的格式验收。使用量未上报时记为未知。
+
+通过 `status` 查看 `transport`、`progress.phase` 和终态的 `used_transport`、`fallback`。ACP 依次经过 `acp_setup`、`acp_prompt`、首个正文到达后的 `acp_streaming`。不持续写入每个片段。只有会话准备阶段有 45 秒时限。任务本身没有固定总时限。取消会尝试通知服务端并回收本地进程。权限被拒、响应异常、超时和取消均不会自动改走 CLI。发出提示后丢失连接可能已扣费，请先核实再决定是否手动重试。
+
+### 继续会话与恢复
+
+```bash
+./relay plan -transport acp -continue "$previous_id" '沿用上轮结果，补充异常用例'
+./relay submit -transport acp -continue "$previous_id" '沿用上轮结果，补充异常用例'
+./relay compare "$cli_id" "$acp_id"
+```
+
+- CLI 的 `-continue` 和 MCP 的 `continue` 都填同一工作区上一轮的 Relay 任务 ID，要求显式选择 `acp`。只允许成功或中断的任务，同一轮不能并发续接。新任务重新核对模型和额度。普通 `-after` 只控制顺序。会话可能包含历史附件和提示，只在相同授权范围内使用。验收清理本地输入不会清理服务端历史。
+- 握手期间遇到 EOF 最多重新连接一次。发出任务后断流时，队列尝试在新进程加载会话一次，不重发提示。看到 `session_reloaded=true` 表示会话可加载。缺少完整结束信号时仍标记 `interrupted`。确认后用该任务 ID 明确续接。原生会话或本地摘要已过期时，请重新建立任务。续接失败时不转 CLI，不会自动带着空上下文继续。
+- 等待响应时连续 10 分钟没有协议消息会显示 `acp_quiet`，收到消息自动退出。只在状态变化时记录，静默不等于任务卡死，不自动取消。此检测无法判断持续产生事件但无实际进展的任务。
+- `compare` 仅读取两个已成功且尚未 `accept` 的独立任务，要求同一工作区、模型、提示、格式，不含降级和续接。输出含排队的总耗时、可用时的通道执行耗时、用量及差额。未上报用量不按零计。正文只做逐字比较，空白差异也会影响 `identical_output`。比较命令本身不会再次调用模型。
 
 ## 交付检查和故障定位
 
@@ -89,7 +126,7 @@ CLI 和 MCP 的状态包含 `progress.phase`、从提交起的 `elapsed_ms` 和�
 
 提供的 MCP 工具（保持原 6 个工具不变，不新增验收/统计/清理工具）：
 
-- `relay_submit`：提交任务，支持入参：`format`（可选，text / json / go）、`prompt`、`kind`、`model`（字符串），`demo`（布尔值，为 `true` 时执行离线演示、不消耗额度），`depends`（字符串数组，前置任务 ID 列表；仅按成功状态安排先后，不自动传递结果）。
+- `relay_submit`：提交任务，支持入参：`continue`（可选，上轮 Relay 任务 ID）、`transport`（可选，cli / acp / auto）、`format`（可选，text / json / go）、`prompt`、`kind`、`model`（字符串），`demo`（布尔值，为 `true` 时执行离线演示、不消耗额度），`depends`（字符串数组，前置任务 ID 列表；仅按成功状态安排先后，不自动传递结果）。
 - `relay_list`：列出任务。
 - `relay_status`、`relay_cancel`、`relay_retry`、`relay_result`：均通过 `id` 查询或操作对应任务。
 

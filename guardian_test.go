@@ -87,6 +87,14 @@ case "$1" in
     printf '%%s\n' '{"status":"SUCCESS","command":{"data":{"groups":[{"name":"Gemini Models","buckets":[{"window":"weekly","remaining_fraction":0.9,"reset_time":"2030-01-01T00:00:00Z"},{"window":"5h","remaining_fraction":0.9,"reset_time":"2030-01-01T00:00:00Z"}]}]}}}'
     exit 0
     ;;
+  acp)
+    read -r init || exit 1
+    echo '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}'
+    read -r new || exit 1
+    echo '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"guardian","models":{"currentModelId":"gemini-4-neon-high"}}}'
+    read -r prompt || exit 1
+    case "$prompt" in *session/prompt*test*) ;; *) exit 1;; esac
+    ;;
 esac
 has_input=0
 if [ -f input.json ]; then
@@ -96,7 +104,7 @@ cwd=$(pwd -P)
 tmp=%s.$$
 printf '%%s\n%%s\n%%s\n' "$$" "$cwd" "$has_input" > "$tmp"
 /bin/mv "$tmp" %s
-if [ "$has_input" != "1" ]; then
+if [ "$1" != "acp" ] && [ "$has_input" != "1" ]; then
   printf 'missing input.json in %%s\n' "$cwd" >&2
   exit 1
 fi
@@ -318,9 +326,13 @@ func guardianProcessRunning(pid int, match func(args string) bool) bool {
 	return false
 }
 
-func (e *guardianEnv) submitAndWaitFake(t *testing.T) (integrationJob, guardianRecord, time.Time) {
+func (e *guardianEnv) submitAndWaitFake(t *testing.T, cli bool) (integrationJob, guardianRecord, time.Time) {
 	t.Helper()
-	submitOut := e.mustRun(t, "submit", "-model", "gemini-4-neon-high", "test")
+	args := []string{"submit"}
+	if cli {
+		args = append(args, "-transport", "cli")
+	}
+	submitOut := e.mustRun(t, append(args, "-model", "gemini-4-neon-high", "test")...)
 	job := integrationDecodeJob(t, submitOut, "")
 	e.jobID = job.ID
 
@@ -350,8 +362,8 @@ func (e *guardianEnv) submitAndWaitFake(t *testing.T) (integrationJob, guardianR
 	}
 
 	e.fakePID = rec.pid
-	if !rec.hasInput {
-		t.Fatalf("fake agy cwd %q did not contain input.json", rec.cwd)
+	if rec.hasInput != cli {
+		t.Fatalf("cli=%v input.json present=%v", cli, rec.hasInput)
 	}
 	if !guardianIsSubdir(e.tmpDir, rec.cwd) && !guardianIsSubdir(e.relayHome, rec.cwd) {
 		t.Fatalf("fake agy cwd %q is not a private temp subdir under TMPDIR (%q) or RELAY_HOME (%q)", rec.cwd, e.tmpDir, e.relayHome)
@@ -375,9 +387,13 @@ func (e *guardianEnv) submitAndWaitFake(t *testing.T) (integrationJob, guardianR
 }
 
 func TestGuardianIntegration(t *testing.T) {
+	t.Run("DefaultACP", func(t *testing.T) { testGuardianTransport(t, false) })
+	t.Run("ExplicitCLI", func(t *testing.T) { testGuardianTransport(t, true) })
+}
+func testGuardianTransport(t *testing.T, cli bool) {
 	t.Run("KillWorker", func(t *testing.T) {
 		env := guardianNewEnv(t)
-		job, rec, startedAt := env.submitAndWaitFake(t)
+		job, rec, startedAt := env.submitAndWaitFake(t, cli)
 
 		var workerPID int
 		workerDeadline := time.Now().Add(5 * time.Second)
@@ -444,7 +460,7 @@ func TestGuardianIntegration(t *testing.T) {
 
 	t.Run("CancelRunning", func(t *testing.T) {
 		env := guardianNewEnv(t)
-		job, rec, startedAt := env.submitAndWaitFake(t)
+		job, rec, startedAt := env.submitAndWaitFake(t, cli)
 
 		cancelOut := env.mustRun(t, "cancel", job.ID)
 		canceled := integrationDecodeJob(t, cancelOut, "")

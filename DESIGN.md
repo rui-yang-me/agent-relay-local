@@ -30,7 +30,7 @@ Agent Relay Local（仓库 `agent-relay-local`）是面向 macOS / Linux 的本�
 
 主控 AI 可通过 CLI 或 MCP stdio 接入，两者均直接调用 `queue.go` 的同一套队列方法：
 
-- **CLI 公开命令**：包含 `help`、`submit`、`plan`、`status`、`list`、`result`、`cancel`、`retry`、`accept`、`stats`、`gc`、`mcp`、`acp-probe`（另设私有命令 `_worker`）。
+- **CLI 公开命令**：包含 `help`、`submit`、`plan`、`status`、`list`、`result`、`cancel`、`retry`、`accept`、`stats`、`compare`、`gc`、`mcp`、`acp-probe`（另设私有命令 `_worker`）。
   - `submit` / `plan` 参数仅含 `-demo`、`-file`、`-workspace`、`-kind auto|light|standard|design|complex`、`-model`、`-after`。
   - CLI 支持按需 `-file` 文件快照（提交时读取内容并拼入提示材料）；`plan` 仅调用 `Select` 预览选模与配额结果，不入队不执行。
   - `accept <id>` 显式验收成功任务，清理原输入并保留结果；`stats` 输出本地按模型聚合统计（含可用 Token）与目录字节占用（Antigravity 原生会话仅统计大小，绝不自动删除）；`gc` 手动强制执行清理。
@@ -57,7 +57,7 @@ CLI / MCP ──▶ queue.go (Submit / Get / List / Cancel / Retry)
 
 - **自动选模与配额**　CLI 与 MCP 默认 auto，按任务描述的中英文关键词分级。复杂实现（complex）优先 Carbon Medium，架构方案（design）优先 Carbon High。明确的“架构设计”“系统设计”等短语优先于并发、时序等关键词。常规任务（standard）优先 Neon High，摘要与归纳（light）优先 Neon Medium。可显式指定 kind 或 Gemini 模型。五小时和周额度取较小值，不超过 25% 时自动优先同系列 Medium，首选缺失时尝试同系列另一档。额度未知或不超过 10% 时阻断，显式指定的模型不可用时不替换。
 - **配额保留**：取 5 小时余量与周余量的较小值填入 `Choice.Remaining`；`Choice.Reset` 仅在选模预览可用时返回，`Job` 无此字段。若任一维度 `<= 10%` 或余量未知，任务立即置为 `blocked`，不承诺在 `blocked` 记录中保存 `Reset`。同配额池内切换模型不补充额度，降级不绕过 10% 保留线。
-- **下游执行与 Demo**：v0.1 中 ACP 仅做握手探测，CLI 下游真实路径调用本机独立安装的 `agy --sandbox --disable-slash-commands --print-timeout 0`（单任务不限时），在独立临时目录运行并解析 JSON 输出，候选文本仅写入 `Job.Output`，不落仓，按 format 做结构校验后仍需主控验收；权限保护与 `--sandbox` 不等同于强隔离。`Demo=true` 时 `Select` 与 `Execute` 走本地模拟路径，无需登录外部工具即可联调队列。
+- **下游执行与 Demo**：支持 cli、acp、auto，CLI 下游真实路径调用本机独立安装的 `agy --sandbox --disable-slash-commands --print-timeout 0`（单任务不限时），在独立临时目录运行并解析 JSON 输出，候选文本仅写入 `Job.Output`，不落仓，按 format 做结构校验后仍需主控验收；权限保护与 `--sandbox` 不等同于强隔离。`Demo=true` 时 `Select` 与 `Execute` 走本地模拟路径，无需登录外部工具即可联调队列。
 
 ## 5. 恢复机制与异常恢复矩阵
 
@@ -74,11 +74,11 @@ CLI / MCP ──▶ queue.go (Submit / Get / List / Cancel / Retry)
 | 依赖失败或余量未知/`<=10%` | 任务置 `blocked`，拒绝进入执行 | 配额恢复后可显式 `retry` 创建新任务（需保留原输入）；若为依赖失败，因 `retry` 复用原依赖，重试失败依赖得到新 ID 后须重新提交下游并用 `-after` 指向新 ID |
 | 本地存储与数据外发 | `RELAY_HOME` 私有权限与私有 `tmp`，`logs/` 轮转脱敏，按需节流清理与 `relay gc` 回收过期内容 | **明文与非强隔离风险**：权限保护与 `--sandbox` 均不等同于强隔离；提示、`-file` 快照与输出在保留期内仍明文存于本机（正文 7 天 / 摘要 90 天、200MiB 历史预算、20MiB 日志上限，不承诺后台按点自动清理，绝不自动删 Antigravity 原生会话）；真实调用会外发内容，严禁传入密钥或敏感数据 |
 
-## 6. ACP 探测与会话恢复边界
+## 6. ACP 执行与恢复边界
 
-v0.1 中 `ProbeACP` 与 `acp-probe` **仅执行 `initialize` 握手探测**，不承载任务执行。
+`acp-probe` 仅协商能力。执行路径复用原有 guardian、私有目录、队列锁与权限边界。按 [ACP 会话建立](https://agentclientprotocol.com/protocol/v1/session-setup) 和 [回合协议](https://agentclientprotocol.com/protocol/v1/prompt-turn) 通过 stdio 发送 JSON-RPC。每次连接先 initialize，再 session/new 或 session/load，必要时 session/set_model 切到精确模型，随后一次 session/prompt。仅处理本会话 session/update 的正文，在 end_turn 后验收。取消时尽力发送 session/cancel，再关闭管道，由监护进程回收进程组。
 
-后续若扩展 ACP 执行路径，计划覆盖 `session/new`、`session/prompt`、`session/update` 与 `session/cancel`。会话恢复边界明确如下：进程重启或连接中断后，不假设远端会话可无损续传；除非对端显式支持持久化会话恢复，否则断连任务均收敛为 `interrupted`，由显式 `retry` 开启新会话，避免残缺上下文污染结果。
+新任务默认 `auto`，无通道字段的历史任务沿用 `cli`，`acp` 强制使用协议。仅 `auto` 可在确认不兼容且没有发送提示时切换 CLI。发送之前即关闭降级窗口，部分写入、回执丢失、异常结束或拒权都不能再次提交。断流时丢弃未完成正文，任务进入 interrupted，显式 retry 创建新任务与新会话。续接任务必须显式使用 continue。执行前持久化会话 ID，外部接口只使用 Relay 任务 ID。新进程调用 session/load，历史事件在新提示发送前丢弃。禁止同轮并发续接和外部工具授权。续接任务不能用 retry 重放。
 
 ## 7. 同类工具对比与资源边界
 
@@ -86,7 +86,7 @@ v0.1 中 `ProbeACP` 与 `acp-probe` **仅执行 `initialize` 握手探测**，�
 | :--- | :--- | :--- | :--- |
 | 运行形态 | 常驻守护进程 `pueued` | 调度服务与 Web UI | 单一二进制，按需 `setsid` 拉起，空闲零常驻 |
 | 编排重点 | 通用 Shell 队列与分组 | YAML 静态 DAG 流水线 | 轻量 `-after` 依赖与同 `workspace` 串行锁 |
-| AI 适配 | 无原生模型与配额感知 | 通用任务编排，已支持 MCP 与 ACP | 原生 MCP stdio、分级选模与 10% 配额保留（ACP 仅探测，CLI 下游调用独立安装的 `agy`） |
+| AI 适配 | 无原生模型与配额感知 | 通用任务编排，已支持 MCP 与 ACP | 原生 MCP stdio、分级选模与 10% 配额保留（ACP 与 CLI 共用独立安装的 `agy`） |
 | 取舍 | 适合通用命令托管 | 适合周期化固定工作流 | 放弃常驻服务与 UI，专注主控 AI 异步文本中继 |
 
 **资源与性能边界**：面向单机小队列场景，无活跃任务时不常驻进程；活跃状态收敛于 `active.json`（与 `history/`、`artifacts/` 分离），后台运行期间仅对活跃队列做 JSON 读写与 100ms 轮询，同时受并发 2 路独立 `agy` 子进程及独立短命监护进程开销影响。磁盘占用受按需节流清理与 `relay gc` 约束（成功可 `accept` 清输入，未验收/失败正文 7 天、摘要 90 天，`logs/` 最多 20MiB，历史预算 200MiB 且容量压力下可提前清理，保护活跃任务及所需依赖，无全机硬限制）；不承诺后台按点自动清理，绝不自动删除 Antigravity 原生会话。二进制体积、内存与 CPU 实际消耗应以实测为准。
@@ -127,7 +127,7 @@ MCP 客户端通过 `relay mcp` 接入后，调用 `relay_submit` 提交任务�
 
 - **人工审批**：在特定高成本或敏感任务执行前增加确认环节。
 - **自动限流**：结合 `Choice.Reset` 自动延后调度受配额阻断的任务。
-- **多工具接入**：落地完整 ACP 会话执行或其他合规代理后端。
+- **多工具接入**：评估其他 ACP 服务端的会话加载兼容性。
 - **配额历史趋势**：在 `stats.json` 本地按模型聚合统计之外，进一步记录配额变化趋势，辅助主控 AI 拆解决策。
 
 

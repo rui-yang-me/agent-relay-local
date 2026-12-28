@@ -24,6 +24,7 @@ const (
 )
 
 type cliRequestView struct {
+	Transport string   `json:"transport,omitempty"`
 	Format    string   `json:"format,omitempty"`
 	Workspace string   `json:"workspace"`
 	Kind      string   `json:"kind"`
@@ -229,6 +230,8 @@ func runCLI(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		err = cliCmdAccept(rest, stdout)
 	case "gc":
 		err = cliCmdGC(rest, stdout)
+	case "compare":
+		err = cliCompare(rest, stdout)
 	case "stats":
 		err = cliCmdStats(rest, stdout)
 	case "mcp":
@@ -255,8 +258,8 @@ func runCLI(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 func cliWriteUsage(w io.Writer) {
 	const usage = `Usage:
   relay help
-  relay submit [-demo] [-format text|json|go|edits] [-kind auto|light|standard|design|complex] [-model id] [-workspace dir] [-after id,id] [-file path]... [prompt]
-  relay plan [-demo] [-format text|json|go|edits] [-kind auto|light|standard|design|complex] [-model id] [-workspace dir] [-after id,id] [-file path]... [prompt]
+  relay submit [-demo] [-transport cli|acp|auto] [-continue jobID] [-format text|json|go|edits] [-kind auto|light|standard|design|complex] [-model id] [-workspace dir] [-after id,id] [-file path]... [prompt]
+  relay plan [-demo] [-transport cli|acp|auto] [-continue jobID] [-format text|json|go|edits] [-kind auto|light|standard|design|complex] [-model id] [-workspace dir] [-after id,id] [-file path]... [prompt]
   relay status <id>
   relay list
   relay result <id>
@@ -264,9 +267,12 @@ func cliWriteUsage(w io.Writer) {
   relay retry <id>
   relay accept <id>
   relay gc
+  relay compare CLI_ID ACP_ID
   relay stats
   relay mcp
   relay acp-probe
+
+Default transport: auto (ACP first, CLI fallback only before prompt submission).
 `
 	_, _ = io.WriteString(w, usage)
 }
@@ -290,6 +296,15 @@ func cliCmdPlan(args []string, stdin io.Reader, stdout io.Writer) error {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	if req.Continue != "" {
+		home, e := queueHomeDir()
+		if e != nil {
+			return e
+		}
+		if e = queueWithFileLock(home, func() error { return resolveContinuation(home, &req) }); e != nil {
+			return e
+		}
+	}
 	choice, err := Select(ctx, req)
 	if err != nil {
 		return err
@@ -434,6 +449,8 @@ func cliParseRequestArgs(cmd string, args []string, stdin io.Reader, requireProm
 
 	var (
 		demo      bool
+		parent    string
+		transport string
 		format    string
 		kind      string
 		model     string
@@ -442,6 +459,8 @@ func cliParseRequestArgs(cmd string, args []string, stdin io.Reader, requireProm
 		files     cliMultiFlag
 	)
 	fs.BoolVar(&demo, "demo", false, "run in demo mode")
+	fs.StringVar(&parent, "continue", "", "continue an ACP job in this workspace")
+	fs.StringVar(&transport, "transport", defaultTransport, "execution transport: cli, acp or auto")
 	fs.StringVar(&format, "format", "text", "required delivery format: text, json, go or edits")
 	fs.StringVar(&kind, "kind", "auto", "task kind: auto, light, standard, design or complex")
 	fs.StringVar(&model, "model", "", "preferred model id")
@@ -453,6 +472,12 @@ func cliParseRequestArgs(cmd string, args []string, stdin io.Reader, requireProm
 		return Request{}, err
 	}
 
+	if parent != "" && (!queueValidID(parent) || transport != "acp" || demo) {
+		return Request{}, errContinuation
+	}
+	if !validTransport(transport) {
+		return Request{}, errTransport
+	}
 	if !validFormat(format) && format != "edits" {
 		return Request{}, errors.New("invalid -format: expected text, json, go or edits")
 	}
@@ -514,6 +539,7 @@ func cliParseRequestArgs(cmd string, args []string, stdin io.Reader, requireProm
 	}
 
 	return Request{
+		Continue: parent, Transport: transport,
 		Targets:   targets,
 		Format:    format,
 		Prompt:    prompt,
@@ -840,6 +866,7 @@ func cliToJobView(j Job) cliJobView {
 		JobDiagnostics: diagnostics(j),
 		ID:             j.ID,
 		Request: cliRequestView{
+			Transport: j.Request.Transport,
 			Format:    j.Request.Format,
 			Workspace: j.Request.Workspace,
 			Kind:      j.Request.Kind,

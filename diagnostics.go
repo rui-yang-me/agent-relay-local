@@ -9,14 +9,20 @@ import (
 )
 
 type JobDiagnostics struct {
-	Progress Progress `json:"progress"`
-	Failure  string   `json:"failure,omitempty"`
-	FailedAt string   `json:"failed_at,omitempty"`
-	Format   string   `json:"format,omitempty"`
+	Continue      string      `json:"continue,omitempty"`
+	Recovered     bool        `json:"session_reloaded,omitempty"`
+	Usage         *RelayUsage `json:"usage,omitempty"`
+	Transport     string      `json:"transport,omitempty"`
+	UsedTransport string      `json:"used_transport,omitempty"`
+	Fallback      bool        `json:"fallback,omitempty"`
+	Progress      Progress    `json:"progress"`
+	Failure       string      `json:"failure,omitempty"`
+	FailedAt      string      `json:"failed_at,omitempty"`
+	Format        string      `json:"format,omitempty"`
 }
 
 func diagnostics(j Job) JobDiagnostics {
-	return JobDiagnostics{Progress: jobProgress(j, time.Now()), Failure: j.Failure, FailedAt: j.FailedAt, Format: j.Request.Format}
+	return JobDiagnostics{Continue: j.Request.Continue, Recovered: j.Recovered, Usage: j.Usage, Transport: j.Request.Transport, UsedTransport: j.UsedTransport, Fallback: j.Fallback, Progress: jobProgress(j, time.Now()), Failure: j.Failure, FailedAt: j.FailedAt, Format: j.Request.Format}
 }
 
 func validFormat(s string) bool { return s == "" || s == "text" || s == "json" || s == "go" }
@@ -74,6 +80,18 @@ func exitHint(stderr string) string {
 	return ""
 }
 func diagnoseError(err error) string {
+	switch {
+	case errors.Is(err, errACPUnavailable):
+		return "acp_unavailable"
+	case errors.Is(err, errACPSetup):
+		return "acp_setup"
+	case errors.Is(err, errACPDenied):
+		return "permission_denied"
+	case errors.Is(err, errACPResult):
+		return "invalid_response"
+	case errors.Is(err, errACPInterrupted):
+		return "acp_interrupted"
+	}
 	var exit *providerExit
 	if errors.As(err, &exit) && exit.hint != "" {
 		return exit.hint
