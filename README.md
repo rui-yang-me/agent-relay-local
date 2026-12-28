@@ -1,5 +1,7 @@
 # Agent Relay Local
 
+简体中文 · [English](README.en.md)
+
 面向 macOS / Linux 的本机异步任务中继工具，由主控负责任务拆分与结果验收，本工具负责本机异步队列调度与执行。使用 Go 1.27.1+ 标准库构建，无第三方依赖，编译为单个可执行文件，支持 CLI 与 MCP stdio 调用。更多架构细节见 [DESIGN.md](DESIGN.md)。
 
 ## 构建与测试
