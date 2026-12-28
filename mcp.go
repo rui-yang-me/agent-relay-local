@@ -98,6 +98,7 @@ type mcpContent struct {
 }
 
 type mcpJobSummary struct {
+	JobDiagnostics
 	ID      string    `json:"id"`
 	State   string    `json:"state"`
 	Kind    string    `json:"kind,omitempty"`
@@ -111,6 +112,7 @@ type mcpJobSummary struct {
 }
 
 type mcpJobResult struct {
+	JobDiagnostics
 	ID      string    `json:"id"`
 	State   string    `json:"state"`
 	Kind    string    `json:"kind,omitempty"`
@@ -426,7 +428,7 @@ func mcpHandleToolsCall(id json.RawMessage, rawParams json.RawMessage, hasParams
 func mcpCallSubmit(id json.RawMessage, args map[string]json.RawMessage) *mcpResponse {
 	for k := range args {
 		switch k {
-		case "prompt", "demo", "kind", "model", "depends":
+		case "prompt", "demo", "kind", "model", "depends", "format":
 		default:
 			return mcpRPCErrorResponse(id, mcpErrInvalidParams, fmt.Sprintf("unknown argument %q", k))
 		}
@@ -445,6 +447,13 @@ func mcpCallSubmit(id json.RawMessage, args map[string]json.RawMessage) *mcpResp
 		Kind:   "auto",
 	}
 
+	if raw, ok := args["format"]; ok {
+		v, e := mcpDecodeString(raw)
+		if e != nil || !validFormat(v) {
+			return mcpRPCErrorResponse(id, mcpErrInvalidParams, "invalid delivery format")
+		}
+		req.Format = v
+	}
 	if rawDemo, ok := args["demo"]; ok {
 		demo, err := mcpDecodeBool(rawDemo)
 		if err != nil {
@@ -599,6 +608,7 @@ func mcpToolDefinitions() []mcpTool {
 						Type:        "boolean",
 						Description: "Run in demo mode without invoking an external provider.",
 					},
+					"format": {Type: "string", Description: "Required result format. Validates without running generated code.", Enum: []string{"text", "json", "go"}},
 					"kind": {
 						Type:        "string",
 						Description: "Job complexity. Defaults to auto based on task description.",
@@ -655,7 +665,7 @@ func mcpToolDefinitions() []mcpTool {
 
 func mcpToJobSummary(job Job) mcpJobSummary {
 	return mcpJobSummary{
-		ID:      job.ID,
+		JobDiagnostics: diagnostics(job), ID: job.ID,
 		State:   job.State,
 		Kind:    job.Request.Kind,
 		Model:   job.Model,
@@ -670,7 +680,7 @@ func mcpToJobSummary(job Job) mcpJobSummary {
 
 func mcpToJobResult(job Job) mcpJobResult {
 	return mcpJobResult{
-		ID:      job.ID,
+		JobDiagnostics: diagnostics(job), ID: job.ID,
 		State:   job.State,
 		Kind:    job.Request.Kind,
 		Model:   job.Model,

@@ -61,7 +61,8 @@ func stTestChtimes(t *testing.T, home string, jobs ...Job) {
 }
 
 func TestStorageMigrateHotGetAccept(t *testing.T) {
-	home, ws, base := stTestHome(t), t.TempDir(), time.Now().UTC().Truncate(time.Second)
+	// Keep the migration fixture queued. List and Get otherwise wake a real worker.
+	home, ws, base := lockedTestHome(t), t.TempDir(), time.Now().UTC().Truncate(time.Second)
 	stTestNoErr(t, storeAtomic(filepath.Join(home, "queue.json"), queueStore{Jobs: []Job{
 		stTestJob("done1", ws, "secret-in-1", queueStateSucceeded, "out-done-1", base),
 		stTestJob("done2", ws, "secret-in-2", queueStateSucceeded, "out-done-2", base.Add(time.Minute)),

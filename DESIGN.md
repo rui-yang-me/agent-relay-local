@@ -57,7 +57,7 @@ CLI / MCP ──▶ queue.go (Submit / Get / List / Cancel / Retry)
 
 - **自动选模与配额**　CLI 与 MCP 默认 auto，按任务描述的中英文关键词分级。复杂实现（complex）优先 Carbon Medium，架构方案（design）优先 Carbon High。明确的“架构设计”“系统设计”等短语优先于并发、时序等关键词。常规任务（standard）优先 Neon High，摘要与归纳（light）优先 Neon Medium。可显式指定 kind 或 Gemini 模型。五小时和周额度取较小值，不超过 25% 时自动优先同系列 Medium，首选缺失时尝试同系列另一档。额度未知或不超过 10% 时阻断，显式指定的模型不可用时不替换。
 - **配额保留**：取 5 小时余量与周余量的较小值填入 `Choice.Remaining`；`Choice.Reset` 仅在选模预览可用时返回，`Job` 无此字段。若任一维度 `<= 10%` 或余量未知，任务立即置为 `blocked`，不承诺在 `blocked` 记录中保存 `Reset`。同配额池内切换模型不补充额度，降级不绕过 10% 保留线。
-- **下游执行与 Demo**：v0.1 中 ACP 仅做握手探测，CLI 下游真实路径调用本机独立安装的 `agy --sandbox --disable-slash-commands --print-timeout 0`（单任务不限时），在独立临时目录运行并解析 JSON 输出，候选文本仅写入 `Job.Output`，不落仓不自动验收；权限保护与 `--sandbox` 不等同于强隔离。`Demo=true` 时 `Select` 与 `Execute` 走本地模拟路径，无需登录外部工具即可联调队列。
+- **下游执行与 Demo**：v0.1 中 ACP 仅做握手探测，CLI 下游真实路径调用本机独立安装的 `agy --sandbox --disable-slash-commands --print-timeout 0`（单任务不限时），在独立临时目录运行并解析 JSON 输出，候选文本仅写入 `Job.Output`，不落仓，按 format 做结构校验后仍需主控验收；权限保护与 `--sandbox` 不等同于强隔离。`Demo=true` 时 `Select` 与 `Execute` 走本地模拟路径，无需登录外部工具即可联调队列。
 
 ## 5. 恢复机制与异常恢复矩阵
 
@@ -129,3 +129,10 @@ MCP 客户端通过 `relay mcp` 接入后，调用 `relay_submit` 提交任务�
 - **自动限流**：结合 `Choice.Reset` 自动延后调度受配额阻断的任务。
 - **多工具接入**：落地完整 ACP 会话执行或其他合规代理后端。
 - **配额历史趋势**：在 `stats.json` 本地按模型聚合统计之外，进一步记录配额变化趋势，辅助主控 AI 拆解决策。
+
+
+## 查询恢复和交付边界
+
+查询重试只包裹 `models` 和 `usage`，单次查询有独立超时，父任务取消会结束退避。执行推理仍然只调用一次。监护进程只从有限长度的标准错误中匹配固定类别，不向队列透传原始错误输出。退出码本身不用于推断根因。
+
+队列在模型清单、额度查询与执行开始时记录阶段。CLI 和 MCP 在读时计算耗时，终态冻结。响应解析和格式检查在成功提交前完成，失败由 `failed_at` 标记所在环节。结构校验失败的结果不对依赖开放，保留已取得的用量。没有模型内部心跳时不推测首 token 时间或自动终止长任务。

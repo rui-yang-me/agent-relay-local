@@ -24,6 +24,7 @@ const (
 )
 
 type cliRequestView struct {
+	Format    string   `json:"format,omitempty"`
 	Workspace string   `json:"workspace"`
 	Kind      string   `json:"kind"`
 	Model     string   `json:"model"`
@@ -32,6 +33,7 @@ type cliRequestView struct {
 }
 
 type cliJobView struct {
+	JobDiagnostics
 	ID      string         `json:"id"`
 	Request cliRequestView `json:"request"`
 	State   string         `json:"state"`
@@ -253,8 +255,8 @@ func runCLI(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 func cliWriteUsage(w io.Writer) {
 	const usage = `Usage:
   relay help
-  relay submit [-demo] [-kind auto|light|standard|design|complex] [-model id] [-workspace dir] [-after id,id] [-file path]... [prompt]
-  relay plan [-demo] [-kind auto|light|standard|design|complex] [-model id] [-workspace dir] [-after id,id] [-file path]... [prompt]
+  relay submit [-demo] [-format text|json|go|edits] [-kind auto|light|standard|design|complex] [-model id] [-workspace dir] [-after id,id] [-file path]... [prompt]
+  relay plan [-demo] [-format text|json|go|edits] [-kind auto|light|standard|design|complex] [-model id] [-workspace dir] [-after id,id] [-file path]... [prompt]
   relay status <id>
   relay list
   relay result <id>
@@ -432,6 +434,7 @@ func cliParseRequestArgs(cmd string, args []string, stdin io.Reader, requireProm
 
 	var (
 		demo      bool
+		format    string
 		kind      string
 		model     string
 		workspace string
@@ -439,6 +442,7 @@ func cliParseRequestArgs(cmd string, args []string, stdin io.Reader, requireProm
 		files     cliMultiFlag
 	)
 	fs.BoolVar(&demo, "demo", false, "run in demo mode")
+	fs.StringVar(&format, "format", "text", "required delivery format: text, json, go or edits")
 	fs.StringVar(&kind, "kind", "auto", "task kind: auto, light, standard, design or complex")
 	fs.StringVar(&model, "model", "", "preferred model id")
 	fs.StringVar(&workspace, "workspace", "", "workspace directory")
@@ -449,6 +453,9 @@ func cliParseRequestArgs(cmd string, args []string, stdin io.Reader, requireProm
 		return Request{}, err
 	}
 
+	if !validFormat(format) && format != "edits" {
+		return Request{}, errors.New("invalid -format: expected text, json, go or edits")
+	}
 	if !validKind(kind) {
 		return Request{}, fmt.Errorf("invalid -kind %q: must be auto, light, standard, design or complex", kind)
 	}
@@ -481,19 +488,34 @@ func cliParseRequestArgs(cmd string, args []string, stdin io.Reader, requireProm
 	}
 
 	kind = resolveKind(kind, prompt)
+	var targets map[string]span
+	if format == "edits" {
+		if len(files) == 0 {
+			return Request{}, errors.New("edits requires -file")
+		}
+		targets = make(map[string]span)
+	}
 	if len(files) > 0 {
-		refBlock, err := cliLoadWorkspaceFiles(wsAbs, files)
+		refBlock, err := cliLoadWorkspaceFiles(wsAbs, files, targets)
 		if err != nil {
 			return Request{}, err
 		}
 		if prompt == "" {
 			prompt = refBlock
 		} else {
-			prompt = strings.TrimRight(prompt, "\n") + "\n\n" + refBlock
+			prefix := strings.TrimRight(prompt, "\n") + "\n\n"
+			for k, r := range targets {
+				r.Start += len(prefix)
+				r.End += len(prefix)
+				targets[k] = r
+			}
+			prompt = prefix + refBlock
 		}
 	}
 
 	return Request{
+		Targets:   targets,
+		Format:    format,
 		Prompt:    prompt,
 		Workspace: wsAbs,
 		Kind:      kind,
@@ -540,7 +562,7 @@ func cliReadBoundedStdin(r io.Reader, maxBytes int) (string, error) {
 	return string(data), nil
 }
 
-func cliLoadWorkspaceFiles(wsAbs string, rawPaths []string) (string, error) {
+func cliLoadWorkspaceFiles(wsAbs string, rawPaths []string, targets map[string]span) (string, error) {
 	wsReal, err := filepath.EvalSymlinks(wsAbs)
 	if err != nil {
 		return "", fmt.Errorf("resolve workspace: %w", err)
@@ -583,6 +605,9 @@ func cliLoadWorkspaceFiles(wsAbs string, rawPaths []string) (string, error) {
 		b.WriteString("\n\n--- BEGIN FILE: ")
 		b.WriteString(relSlash)
 		b.WriteString(" ---\n")
+		if targets != nil {
+			targets[relSlash] = span{b.Len(), b.Len() + len(text)}
+		}
 		b.WriteString(text)
 		if !strings.HasSuffix(text, "\n") {
 			b.WriteByte('\n')
@@ -812,8 +837,10 @@ func cliDedupeStrings(in []string) []string {
 
 func cliToJobView(j Job) cliJobView {
 	return cliJobView{
-		ID: j.ID,
+		JobDiagnostics: diagnostics(j),
+		ID:             j.ID,
 		Request: cliRequestView{
+			Format:    j.Request.Format,
 			Workspace: j.Request.Workspace,
 			Kind:      j.Request.Kind,
 			Model:     j.Request.Model,

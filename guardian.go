@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"flag"
-	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -41,6 +40,7 @@ type guardianSpec struct {
 }
 
 type guardianStatus struct {
+	Hint     string `json:"hint,omitempty"`
 	Kind     string `json:"kind"`
 	ExitCode int    `json:"exit_code,omitempty"`
 }
@@ -363,7 +363,7 @@ func guardianRunAgy(ctx context.Context, dir string, maxOut int, lease *guardian
 		case "not_found":
 			return nil, exec.ErrNotFound
 		case "exit":
-			return nil, fmt.Errorf("agy exited with code %d", st.ExitCode)
+			return nil, &providerExit{code: st.ExitCode, hint: st.Hint}
 		}
 	}
 	return nil, errors.New("agy execution failed")
@@ -476,6 +476,12 @@ func guardianRun(args []string) int {
 		agyCmd.Stdin = os.Stdin
 	}
 	agyCmd.Stdout = os.Stdout
+	// Bound stderr and never persist raw output. Descendants may inherit the pipe.
+	stderr := &providerLimitedBuffer{limit: 8192}
+	if !passStdin {
+		agyCmd.Stderr = stderr
+		agyCmd.WaitDelay = 500 * time.Millisecond
+	}
 	agyCmd.Env = guardianFilterEnv(os.Environ(), guardianEnvKey)
 	agyCmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 
@@ -518,7 +524,7 @@ func guardianRun(args []string) int {
 		var exitErr *exec.ExitError
 		if errors.As(err, &exitErr) {
 			code := exitErr.ExitCode()
-			guardianWriteStatus(statusW, guardianStatus{Kind: "exit", ExitCode: code})
+			guardianWriteStatus(statusW, guardianStatus{Kind: "exit", ExitCode: code, Hint: exitHint(stderr.buf.String())})
 			if code > 0 && code <= 255 {
 				return code
 			}

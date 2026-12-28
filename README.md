@@ -26,8 +26,8 @@ id="替换为上一条命令返回的任务ID"
 
 ```text
 relay help
-relay submit [-demo] [-kind auto|light|standard|design|complex] [-model id] [-workspace dir] [-after id,id] [-file path]... [prompt]
-relay plan [-demo] [-kind auto|light|standard|design|complex] [-model id] [-workspace dir] [-after id,id] [-file path]... [prompt]
+relay submit [-demo] [-format text|json|go|edits] [-kind auto|light|standard|design|complex] [-model id] [-workspace dir] [-after id,id] [-file path]... [prompt]
+relay plan [-demo] [-format text|json|go|edits] [-kind auto|light|standard|design|complex] [-model id] [-workspace dir] [-after id,id] [-file path]... [prompt]
 relay status <id>
 relay list
 relay result <id>
@@ -56,6 +56,22 @@ relay mcp
 - **取消与恢复**：任务状态包括 `queued`、`running`、`succeeded`、`failed`、`blocked`、`interrupted`、`canceled`。取消、失败或强制中断的任务不会自动重放，且强制中断不保证远端不计费；可执行 `./relay cancel "$id"` 取消，或用 `./relay retry "$id"` 手动重试（会生成新的任务 ID，保留原记录；重试需要原输入，若原输入已清理则无法重试）。
 - **验收、统计与清理**：成功任务可执行 `./relay accept "$id"` 显式验收（清理原输入，保留结果）；`./relay stats` 查看本地按模型聚合统计（含可用 Token）与目录字节占用（Antigravity 原生会话目录仅统计大小，绝不自动删除）；`./relay gc` 手动强制执行清理。结果过期后执行 `./relay result "$id"` 会报错。
 
+## 交付检查和故障定位
+
+```bash
+./relay submit -format json '列出三个测试场景，返回 JSON 数组'
+./relay submit -format go '生成一个包含 Sum 函数的 Go 文件'
+./relay status "$id"
+```
+
+默认 `text` 要求有非空内容。`json` 要求单个非空对象或数组，拒绝重复键和额外文本。`go` 检查单文件语法和声明。失败会标为 `failed`、`failure=invalid_delivery`，不会放行依赖任务。通过格式检查仍须在目标仓库核对逻辑、编译、测试后再 `accept`。工具不会执行候选代码。
+
+CLI 还支持 `relay submit -format edits -file a.go "给函数添加边界检查"`。交付为 1～64 项的 JSON 数组，每项只含字符串字段 `path`、`old`、`new`。只允许修改已附文件，旧片段在提交快照中必须唯一，各项不能重叠，拒绝无变化的替换。对 Go 文件额外检查内存中替换后的语法。此模式不写文件，采用前需复核工作区是否已经变化。MCP 不传文件，因此不支持 edits。
+
+CLI 和 MCP 的状态包含 `progress.phase`、从提交起的 `elapsed_ms` 和阶段耗时 `phase_ms`。执行中可区分模型清单查询（models）、额度查询（quota）与下游执行（executing）。耗时按读取时刻计算，无周期心跳写盘。执行时长无法证明模型正在生成内容。出错时查看 `failed_at`、`failure` 和 `message`。老记录没有完整阶段数据。
+
+仅模型清单及额度查询对超时和临时网络错误最多尝试三次，单次超时依次为 10、20、40 秒。登录错误、权限拒绝、额度不足和未知退出码需人工排查。不会因超时、格式不合格或下游异常自动重复推理。
+
 ## MCP Stdio 配置
 
 通用 MCP 客户端 JSON 配置示例：
@@ -73,7 +89,7 @@ relay mcp
 
 提供的 MCP 工具（保持原 6 个工具不变，不新增验收/统计/清理工具）：
 
-- `relay_submit`：提交任务，支持入参：`prompt`、`kind`、`model`（字符串），`demo`（布尔值，为 `true` 时执行离线演示、不消耗额度），`depends`（字符串数组，前置任务 ID 列表；仅按成功状态安排先后，不自动传递结果）。
+- `relay_submit`：提交任务，支持入参：`format`（可选，text / json / go）、`prompt`、`kind`、`model`（字符串），`demo`（布尔值，为 `true` 时执行离线演示、不消耗额度），`depends`（字符串数组，前置任务 ID 列表；仅按成功状态安排先后，不自动传递结果）。
 - `relay_list`：列出任务。
 - `relay_status`、`relay_cancel`、`relay_retry`、`relay_result`：均通过 `id` 查询或操作对应任务。
 

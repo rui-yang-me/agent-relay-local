@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -44,6 +45,9 @@ type queueDispatch struct {
 }
 
 func Submit(r Request) (Job, error) {
+	if !validRequestFormat(r) {
+		return Job{}, errors.New("invalid delivery format")
+	}
 	if strings.TrimSpace(r.Prompt) == "" {
 		return Job{}, errors.New("prompt must not be empty")
 	}
@@ -359,6 +363,7 @@ func Worker() error {
 					continue
 				}
 				jobs[i].State = queueStateRunning
+				jobs[i].Phase, jobs[i].PhaseAt = "models", now
 				jobs[i].Updated = now
 				busyWS[jobs[i].Request.Workspace] = true
 				changed = true
@@ -490,24 +495,34 @@ func queueRunJob(ctx context.Context, home, id string, req Request, doneCh chan<
 	}()
 
 	var (
-		finalState string
-		finalModel string
-		finalMsg   string
-		finalOut   string
-		finalUsage *RelayUsage
+		finalState     string
+		finalModel     string
+		finalMsg       string
+		finalOut       string
+		finalUsage     *RelayUsage
+		failure, stage string
 	)
 
 	func() {
 		defer func() {
 			if r := recover(); r != nil {
 				finalState = queueStateFailed
-				finalMsg = fmt.Sprintf("worker panic: %v", r)
+				finalMsg = "worker panic"
+				failure = "worker_panic"
 			}
 		}()
-		choice, err := Select(ctx, queueCloneRequest(req))
+		stage = "models"
+		choice, err := selectWithProgress(ctx, queueCloneRequest(req), func(next string) error {
+			stage = next
+			if err := markPhase(home, id, next); err != nil {
+				return errors.New("failed to save phase")
+			}
+			return nil
+		})
 		if err != nil {
 			finalState = queueStateBlocked
 			finalModel = choice.Model
+			failure = diagnoseError(err)
 			finalMsg = err.Error()
 			return
 		}
@@ -536,7 +551,8 @@ func queueRunJob(ctx context.Context, home, id string, req Request, doneCh chan<
 					canceled = true
 					return nil
 				}
-				if model != "" && jobs[i].Model != model {
+				if model != "" {
+					jobs[i].Phase, jobs[i].PhaseAt = "executing", now
 					jobs[i].Model = model
 					jobs[i].Updated = now
 					return queueWriteJobs(home, jobs)
@@ -555,11 +571,20 @@ func queueRunJob(ctx context.Context, home, id string, req Request, doneCh chan<
 			finalMsg = "canceled"
 			return
 		}
+		stage = "executing"
 		execCtx := withRelayUsage(ctx, &finalUsage)
 		out, err := Execute(execCtx, queueCloneRequest(req), choice)
 		if err != nil {
 			finalState = queueStateFailed
 			finalModel = model
+			failure = diagnoseError(err)
+			finalMsg = err.Error()
+			return
+		}
+		stage = "validating"
+		if err := checkDelivery(req, out); err != nil {
+			finalState = queueStateFailed
+			failure = "invalid_delivery"
 			finalMsg = err.Error()
 			return
 		}
@@ -592,6 +617,9 @@ func queueRunJob(ctx context.Context, home, id string, req Request, doneCh chan<
 				jobs[i].State = finalState
 				jobs[i].Model = finalModel
 				jobs[i].Message = finalMsg
+				if failure != "" {
+					jobs[i].Failure, jobs[i].FailedAt = failure, stage
+				}
 				jobs[i].Output = finalOut
 			}
 			if finalUsage != nil {
@@ -723,6 +751,7 @@ func queueNewID(existing map[string]struct{}) (string, error) {
 }
 
 func queueCloneRequest(r Request) Request {
+	r.Targets = maps.Clone(r.Targets)
 	if r.Depends != nil {
 		deps := make([]string, len(r.Depends))
 		copy(deps, r.Depends)

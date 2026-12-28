@@ -550,6 +550,7 @@ func storeAccept(home, id string) error {
 			return nil
 		}
 		art.Request.Prompt = ""
+		art.Request.Targets = nil
 		return storeAtomic(filepath.Join(home, storeQueueArtifactsDir, id+".json"), art)
 	}
 
@@ -573,6 +574,7 @@ func storeAccept(home, id string) error {
 				return nil
 			}
 			art.Request.Prompt = ""
+			art.Request.Targets = nil
 			return storeAtomic(filepath.Join(home, storeQueueArtifactsDir, id+".json"), art)
 		}
 		return fmt.Errorf("cannot accept job %s in state %s", id, rawActive[i].State)
@@ -920,6 +922,7 @@ func storeQueueLoadJobWithArtifact(home string, summary Job) (Job, error) {
 func storeQueueStripBody(j Job) Job {
 	c := queueCloneJob(j)
 	c.Request.Prompt = ""
+	c.Request.Targets = nil
 	c.Output = ""
 	return c
 }

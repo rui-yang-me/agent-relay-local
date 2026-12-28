@@ -7,7 +7,6 @@ import (
 	"errors"
 	"math"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
@@ -99,6 +98,13 @@ func (b *providerLimitedBuffer) Write(p []byte) (int, error) {
 }
 
 func Select(ctx context.Context, r Request) (Choice, error) {
+	return selectWithProgress(ctx, r, nil)
+}
+
+func selectWithProgress(ctx context.Context, r Request, phase func(string) error) (Choice, error) {
+	if !validRequestFormat(r) {
+		return Choice{}, errors.New("invalid delivery format")
+	}
 	if err := ctx.Err(); err != nil {
 		return Choice{}, err
 	}
@@ -117,6 +123,11 @@ func Select(ctx context.Context, r Request) (Choice, error) {
 	modelsOut, err := providerRunQuery(ctx, "models")
 	if err != nil {
 		return Choice{}, err
+	}
+	if phase != nil {
+		if err := phase("quota"); err != nil {
+			return Choice{}, err
+		}
 	}
 	usageOut, err := providerRunQuery(ctx, "usage", "--json")
 	if err != nil {
@@ -172,6 +183,15 @@ func Execute(ctx context.Context, r Request, c Choice) (string, error) {
 	}
 	defer lease.cleanupIfOwned()
 
+	switch r.Format {
+	case "edits":
+		r.Prompt += `
+Return only a JSON array of 1 to 64 edits, each exactly {"path":"relative attached path","old":"unique original substring","new":"replacement"}. Use original non-overlapping ranges, no Markdown.`
+	case "go":
+		r.Prompt += "\nReturn only one complete Go source file, no Markdown fences."
+	case "json":
+		r.Prompt += "\nReturn only one nonempty JSON object or array, no Markdown fences."
+	}
 	payload, err := json.Marshal(struct {
 		Prompt string `json:"prompt"`
 	}{Prompt: r.Prompt})
@@ -414,42 +434,9 @@ func providerAllowedFinishReason(reason string) bool {
 }
 
 func providerRunQuery(ctx context.Context, args ...string) ([]byte, error) {
-	var lastErr error
-	for attempt := 0; attempt < 2; attempt++ {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		if attempt > 0 {
-			t := time.NewTimer(providerQueryRetryDelay)
-			select {
-			case <-ctx.Done():
-				t.Stop()
-				return nil, ctx.Err()
-			case <-t.C:
-			}
-		}
-		qCtx, cancel := context.WithTimeout(ctx, providerQueryTimeout)
-		out, err := providerRunAgy(qCtx, os.TempDir(), providerMaxQueryOutput, args...)
-		cancel()
-		if err == nil {
-			return out, nil
-		}
-		lastErr = err
-		if !providerIsTransientQueryErr(ctx, err) {
-			return nil, err
-		}
-	}
-	return nil, lastErr
-}
-
-func providerIsTransientQueryErr(parentCtx context.Context, err error) bool {
-	if parentCtx.Err() != nil {
-		return false
-	}
-	if errors.Is(err, exec.ErrNotFound) || errors.Is(err, errProviderOutputTooLarge) {
-		return false
-	}
-	return true
+	return retryQuery(ctx, providerQueryTimeout, providerQueryRetryDelay, func(attempt context.Context) ([]byte, error) {
+		return providerRunAgy(attempt, os.TempDir(), providerMaxQueryOutput, args...)
+	})
 }
 
 func providerRunAgy(ctx context.Context, dir string, maxOut int, args ...string) ([]byte, error) {
