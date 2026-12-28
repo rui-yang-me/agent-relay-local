@@ -408,6 +408,8 @@ func mcpHandleToolsCall(id json.RawMessage, rawParams json.RawMessage, hasParams
 	}
 
 	switch name {
+	case "relay_policy":
+		return mcpPolicy(id, args)
 	case "relay_submit":
 		return mcpCallSubmit(id, args)
 	case "relay_status":
@@ -428,7 +430,7 @@ func mcpHandleToolsCall(id json.RawMessage, rawParams json.RawMessage, hasParams
 func mcpCallSubmit(id json.RawMessage, args map[string]json.RawMessage) *mcpResponse {
 	for k := range args {
 		switch k {
-		case "prompt", "demo", "kind", "model", "depends", "format", "transport", "continue":
+		case "prompt", "demo", "kind", "model", "depends", "format", "transport", "continue", "project", "batch", "mode", "batch_max", "weight", "snapshot", "targets":
 		default:
 			return mcpRPCErrorResponse(id, mcpErrInvalidParams, fmt.Sprintf("unknown argument %q", k))
 		}
@@ -448,6 +450,9 @@ func mcpCallSubmit(id json.RawMessage, args map[string]json.RawMessage) *mcpResp
 		Kind:      "auto",
 	}
 
+	if e := schedulingArgs(&req, args); e != nil {
+		return mcpRPCErrorResponse(id, mcpErrInvalidParams, e.Error())
+	}
 	if raw, ok := args["continue"]; ok {
 		v, e := mcpDecodeString(raw)
 		if e != nil || !queueValidID(v) {
@@ -563,8 +568,14 @@ func mcpCallRetry(id json.RawMessage, args map[string]json.RawMessage) *mcpRespo
 }
 
 func mcpCallList(id json.RawMessage, args map[string]json.RawMessage) *mcpResponse {
-	if len(args) > 0 {
-		return mcpRPCErrorResponse(id, mcpErrInvalidParams, "relay_list accepts no arguments")
+	for k := range args {
+		if k != "project" {
+			return mcpRPCErrorResponse(id, mcpErrInvalidParams, "invalid list argument")
+		}
+	}
+	scope, e := mcpScope(args)
+	if e != nil {
+		return mcpRPCErrorResponse(id, mcpErrInvalidParams, "invalid project")
 	}
 	jobs, err := List()
 	if err != nil {
@@ -572,14 +583,16 @@ func mcpCallList(id json.RawMessage, args map[string]json.RawMessage) *mcpRespon
 	}
 	summaries := make([]mcpJobSummary, 0, len(jobs))
 	for _, job := range jobs {
-		summaries = append(summaries, mcpToJobSummary(job))
+		if sameProject(scope, job.Request) {
+			summaries = append(summaries, mcpToJobSummary(job))
+		}
 	}
 	return mcpRPCResultResponse(id, mcpJSONResult(mcpJobList{Jobs: summaries}))
 }
 
 func mcpDecodeSingleIDArg(args map[string]json.RawMessage) (string, string) {
 	for k := range args {
-		if k != "id" {
+		if k != "id" && k != "project" {
 			return "", fmt.Sprintf("unknown argument %q", k)
 		}
 	}
@@ -591,6 +604,14 @@ func mcpDecodeSingleIDArg(args map[string]json.RawMessage) (string, string) {
 	if err != nil || strings.TrimSpace(jobID) == "" {
 		return "", "argument \"id\" must be a non-empty string"
 	}
+	scope, e := mcpScope(args)
+	if e != nil {
+		return "", "invalid project"
+	}
+	job, e := Get(jobID)
+	if e != nil || !sameProject(scope, job.Request) {
+		return "", "job unavailable in this project"
+	}
 	return jobID, ""
 }
 
@@ -598,6 +619,7 @@ func mcpToolDefinitions() []mcpTool {
 	idSchema := mcpToolSchema{
 		Type: "object",
 		Properties: map[string]mcpSchemaProp{
+			"project": {Type: "string", Description: "Project alias when supplied at submit"},
 			"id": {
 				Type:        "string",
 				Description: "Job ID.",
@@ -607,13 +629,17 @@ func mcpToolDefinitions() []mcpTool {
 		Required:             []string{"id"},
 		AdditionalProperties: false,
 	}
-	return []mcpTool{
+	return []mcpTool{mcpPolicyTool(),
 		{
 			Name:        "relay_submit",
 			Description: "Submit a relay job asynchronously for the current workspace and return its job ID.",
 			InputSchema: mcpToolSchema{
 				Type: "object",
 				Properties: map[string]mcpSchemaProp{
+					"project": {Type: "string", Description: "Shared project alias"},
+					"batch":   {Type: "string"}, "mode": {Type: "string", Enum: []string{"auto", "performance", "economy", "background"}},
+					"batch_max": {Type: "integer"}, "weight": {Type: "integer"}, "snapshot": {Type: "boolean", Description: "Independent isolated inputs; permit same workspace parallelism"},
+					"targets": {Type: "array", Items: &mcpSchemaProp{Type: "string"}, Description: "Relative file reservations only; never reads content"},
 					"prompt": {
 						Type:        "string",
 						Description: "Task prompt text.",
@@ -673,7 +699,7 @@ func mcpToolDefinitions() []mcpTool {
 			Description: "List relay jobs with status metadata.",
 			InputSchema: mcpToolSchema{
 				Type:                 "object",
-				Properties:           map[string]mcpSchemaProp{},
+				Properties:           map[string]mcpSchemaProp{"project": {Type: "string"}},
 				AdditionalProperties: false,
 			},
 		},

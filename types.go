@@ -3,6 +3,16 @@ package main
 import "time"
 
 type Request struct {
+	ProjectRoot string   `json:"project_root,omitempty"`
+	Project     string   `json:"project,omitempty"`
+	Alias       string   `json:"alias,omitempty"`
+	Batch       string   `json:"batch,omitempty"`
+	BatchMax    int      `json:"batch_max,omitempty"`
+	Mode        string   `json:"mode,omitempty"`
+	Weight      int      `json:"weight,omitempty"`
+	Snapshot    bool     `json:"snapshot,omitempty"`
+	Claims      []string `json:"claims,omitempty"`
+
 	Continue  string          `json:"continue,omitempty"`
 	Transport string          `json:"transport,omitempty"`
 	Targets   map[string]span `json:"targets,omitempty"`
@@ -44,6 +54,9 @@ type Job struct {
 }
 
 type Choice struct {
+	Project string `json:"project,omitempty"`
+	Mode    string `json:"mode,omitempty"`
+
 	Transport string  `json:"transport,omitempty"`
 	Model     string  `json:"model"`
 	Remaining float64 `json:"remaining"`

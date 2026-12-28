@@ -57,6 +57,10 @@ relay mcp
 - **取消与恢复**：任务状态包括 `queued`、`running`、`succeeded`、`failed`、`blocked`、`interrupted`、`canceled`。取消、失败或强制中断的任务不会自动重放，且强制中断不保证远端不计费；可执行 `./relay cancel "$id"` 取消，或用 `./relay retry "$id"` 手动重试（会生成新的任务 ID，保留原记录；重试需要原输入，若原输入已清理则无法重试）。
 - **验收、统计与清理**：成功任务可执行 `./relay accept "$id"` 显式验收（清理原输入，保留结果）；`./relay stats` 查看本地按模型聚合统计（含可用 Token）与目录字节占用（Antigravity 原生会话目录仅统计大小，绝不自动删除）；`./relay gc` 手动强制执行清理。结果过期后执行 `./relay result "$id"` 会报错。
 
+## 多工程调度
+
+默认从 4 个名额开始，按额度、内存压力和执行反馈动态调整，最多 8 个。用 `relay policy intent '速度优先'` 临时调整当前工程，`relay policy status` 查看设置。详见[批次隔离、权重与策略示例](SCHEDULING.md)。
+
 ## 通过 ACP 执行任务
 
 新提交的 CLI 与 MCP 任务默认使用 `auto`。省略通道参数即可优先使用 ACP。选模与通道分别决策。升级前先等旧队列排空，重启常驻 MCP 客户端加载新版。
@@ -124,7 +128,9 @@ CLI 和 MCP 的状态包含 `progress.phase`、从提交起的 `elapsed_ms` 和�
 }
 ```
 
-提供的 MCP 工具（保持原 6 个工具不变，不新增验收/统计/清理工具）：
+MCP 提供七个工具。
+
+- `relay_policy` 设置或查询调度策略，详见[调度说明](SCHEDULING.md)。
 
 - `relay_submit`：提交任务，支持入参：`continue`（可选，上轮 Relay 任务 ID）、`transport`（可选，cli / acp / auto）、`format`（可选，text / json / go）、`prompt`、`kind`、`model`（字符串），`demo`（布尔值，为 `true` 时执行离线演示、不消耗额度），`depends`（字符串数组，前置任务 ID 列表；仅按成功状态安排先后，不自动传递结果）。
 - `relay_list`：列出任务。
@@ -134,7 +140,7 @@ CLI 和 MCP 的状态包含 `progress.phase`、从提交起的 `elapsed_ms` 和�
 
 - **前置条件**：真实执行路径需用户自行安装并登录 `agy`。ACP 探测（`acp-probe`）仅执行协议握手协商，不运行任务。
 - **自动选模与配额**　CLI 与 MCP 默认 auto，按任务描述的中英文关键词分级。复杂实现（complex）优先 Carbon Medium，架构方案（design）优先 Carbon High。明确的“架构设计”“系统设计”等短语优先于并发、时序等关键词。常规任务（standard）优先 Neon High，摘要与归纳（light）优先 Neon Medium。可显式指定 kind 或 Gemini 模型。五小时和周额度取较小值，不超过 25% 时自动优先同系列 Medium，首选缺失时尝试同系列另一档。额度未知或不超过 10% 时阻断，显式指定的模型不可用时不替换。
-- **后台调度与进程回收**：独立后台 worker 执行，默认并发数为 2，同一 `workspace` 串行；单任务最长运行时间不限。通过 worker 存活管道与独立短命监护进程回收下游进程组，在正常取消或 worker 崩溃后清理下游进程；多进程同时断电场景依靠后续清理仅处理可确认归属且未上锁的临时文件。取消、失败或强制中断均不自动重放，强制中断不保证远端不计费。
+- **后台调度与进程回收**：独立后台 worker 执行，初始并发数为 4，同一 `workspace` 默认串行；单任务最长运行时间不限。通过 worker 存活管道与独立短命监护进程回收下游进程组，在正常取消或 worker 崩溃后清理下游进程；多进程同时断电场景依靠后续清理仅处理可确认归属且未上锁的临时文件。取消、失败或强制中断均不自动重放，强制中断不保证远端不计费。
 - **调度器写盘策略**　后台 worker 每 100ms 检查队列，不按轮询写心跳或日志，状态变化仍立即保存以保持崩溃恢复。状态文件采用紧凑 JSON，内容相同的 `active.json` 不重复替换。每个新归档终态通常仅写一条脱敏日志，累计新增量并入 `stats.json` 写入，`gc.json` 仅在实际清理时才更新。用户主动查询有可能触发过期清理、迁移或异常恢复。实际 SSD 写入量受文件系统和缓存策略影响，Antigravity 自身的写入另计。
 
 ## 安全边界与注意事项

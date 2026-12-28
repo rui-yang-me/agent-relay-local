@@ -187,6 +187,9 @@ func executeACP(ctx context.Context, prompt, model string, notify func(string) e
 	if err == nil {
 		return text, nil
 	}
+	if errors.Is(err, errRateLimited) {
+		return "", errRateLimited
+	}
 	if errors.Is(err, errACPDenied) {
 		return "", errACPDenied
 	}

@@ -21,7 +21,7 @@ func resolveContinuation(home string, r *Request) error {
 		return err
 	}
 	p := prev.Job
-	if !found || p.Session == "" || p.Request.Workspace != r.Workspace || (p.State != queueStateSucceeded && p.State != queueStateInterrupted) {
+	if !found || p.Session == "" || !sameProject(p.Request, *r) || p.Request.Workspace != r.Workspace || (p.State != queueStateSucceeded && p.State != queueStateInterrupted) {
 		return errContinuation
 	}
 	jobs, err := queueReadJobs(home)

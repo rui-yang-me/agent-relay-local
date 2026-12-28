@@ -137,6 +137,9 @@ func (r *acpRPC) call(ctx context.Context, id int, method string, params any) (j
 				return nil, errors.New("acp invalid rpc response")
 			}
 			if hasErr {
+				if msg.Error.Code == 429 || exitHint(msg.Error.Message) == "rate_limited" {
+					return nil, errRateLimited
+				}
 				if msg.Error.Code == -32601 {
 					return nil, errACPUnsupported
 				}

@@ -9,6 +9,10 @@ import (
 )
 
 type JobDiagnostics struct {
+	Project string `json:"project,omitempty"`
+	Batch   string `json:"batch,omitempty"`
+	Mode    string `json:"mode,omitempty"`
+
 	Continue      string      `json:"continue,omitempty"`
 	Recovered     bool        `json:"session_reloaded,omitempty"`
 	Usage         *RelayUsage `json:"usage,omitempty"`
@@ -22,7 +26,7 @@ type JobDiagnostics struct {
 }
 
 func diagnostics(j Job) JobDiagnostics {
-	return JobDiagnostics{Continue: j.Request.Continue, Recovered: j.Recovered, Usage: j.Usage, Transport: j.Request.Transport, UsedTransport: j.UsedTransport, Fallback: j.Fallback, Progress: jobProgress(j, time.Now()), Failure: j.Failure, FailedAt: j.FailedAt, Format: j.Request.Format}
+	return JobDiagnostics{Project: j.Request.Project, Batch: j.Request.Batch, Mode: j.Request.Mode, Continue: j.Request.Continue, Recovered: j.Recovered, Usage: j.Usage, Transport: j.Request.Transport, UsedTransport: j.UsedTransport, Fallback: j.Fallback, Progress: jobProgress(j, time.Now()), Failure: j.Failure, FailedAt: j.FailedAt, Format: j.Request.Format}
 }
 
 func validFormat(s string) bool { return s == "" || s == "text" || s == "json" || s == "go" }
@@ -70,7 +74,7 @@ func exitHint(stderr string) string {
 		return "auth"
 	case strings.Contains(s, "permission denied"):
 		return "permission_denied"
-	case strings.Contains(s, "quota exceeded"), strings.Contains(s, "resource_exhausted"), strings.Contains(s, "rate limit exceeded"):
+	case strings.Contains(s, "http 429"), strings.Contains(s, "too many requests"), strings.Contains(s, "quota exceeded"), strings.Contains(s, "resource_exhausted"), strings.Contains(s, "rate limit exceeded"):
 		return "rate_limited"
 	case strings.Contains(s, "connection timed out"), strings.Contains(s, "i/o timeout"):
 		return "network_timeout"
@@ -81,6 +85,8 @@ func exitHint(stderr string) string {
 }
 func diagnoseError(err error) string {
 	switch {
+	case errors.Is(err, errRateLimited):
+		return "rate_limited"
 	case errors.Is(err, errACPUnavailable):
 		return "acp_unavailable"
 	case errors.Is(err, errACPSetup):

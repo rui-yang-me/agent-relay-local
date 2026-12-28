@@ -29,7 +29,7 @@ const (
 	queueKindComplex  = "complex"
 
 	queueMaxPromptBytes    = 128 * 1024
-	queueMaxConcurrency    = 2
+	queueMaxConcurrency    = 8
 	queuePollInterval      = 100 * time.Millisecond
 	queueWorkerIdleTimeout = 3 * time.Second
 	queueWorkerLockFDEnv   = "RELAY_WORKER_LOCK_FD"
@@ -61,11 +61,9 @@ func Submit(r Request) (Job, error) {
 	if !validKind(r.Kind) {
 		return Job{}, fmt.Errorf("invalid kind %q", r.Kind)
 	}
-	ws, err := queueNormalizeWorkspace(r.Workspace)
-	if err != nil {
-		return Job{}, err
+	if e := prepareProject(&r); e != nil {
+		return Job{}, e
 	}
-	r.Workspace = ws
 	deps, err := queueNormalizeDepends(r.Depends)
 	if err != nil {
 		return Job{}, err
@@ -79,7 +77,16 @@ func Submit(r Request) (Job, error) {
 		}
 		byID := make(map[string]struct{}, len(*jobs))
 		for i := range *jobs {
-			byID[(*jobs)[i].ID] = struct{}{}
+			other := (*jobs)[i]
+			for _, dep := range r.Depends {
+				if other.ID == dep && !sameProject(other.Request, r) {
+					return false, errors.New("dependency belongs to another project")
+				}
+			}
+			if r.Batch != "" && other.Request.Batch == r.Batch && sameProject(other.Request, r) && storeQueueIsActiveState(other.State) && (r.BatchMax != other.Request.BatchMax || r.Mode != other.Request.Mode || r.Weight != other.Request.Weight) {
+				return false, errors.New("active batch has different policy")
+			}
+			byID[other.ID] = struct{}{}
 		}
 		for _, dep := range r.Depends {
 			if _, ok := byID[dep]; !ok {
@@ -297,6 +304,8 @@ func Worker() error {
 		return err
 	}
 
+	sched := scheduler{events: make(chan observation, queueMaxConcurrency*4)}
+	sched.restore(home)
 	active := make(map[string]context.CancelFunc)
 	doneCh := make(chan string, queueMaxConcurrency)
 	ticker := time.NewTicker(queuePollInterval)
@@ -316,6 +325,7 @@ func Worker() error {
 			}
 		}
 	drained:
+		sched.sample()
 
 		var toStart []queueDispatch
 		shouldExit := false
@@ -329,7 +339,7 @@ func Worker() error {
 			changed := false
 
 			byID := make(map[string]int, len(jobs))
-			busyWS := make(map[string]bool)
+
 			for i := range jobs {
 				byID[jobs[i].ID] = i
 				if jobs[i].State == queueStateRunning {
@@ -341,7 +351,7 @@ func Worker() error {
 						changed = true
 						continue
 					}
-					busyWS[jobs[i].Request.Workspace] = true
+
 					if jobs[i].Cancel {
 						cancelFn()
 					}
@@ -351,30 +361,27 @@ func Worker() error {
 				changed = true
 			}
 
+			if err := sched.update(home, now, jobs); err != nil {
+				return err
+			}
+			book, policyErr := loadPolicies(home)
 			for i := range jobs {
-				if len(active)+len(toStart) >= queueMaxConcurrency {
-					break
-				}
-				if jobs[i].State != queueStateQueued {
-					continue
-				}
-				if jobs[i].Cancel {
+				if jobs[i].State == queueStateQueued && jobs[i].Cancel {
 					jobs[i].State = queueStateCanceled
 					jobs[i].Message = "canceled"
 					jobs[i].Updated = now
 					changed = true
-					continue
 				}
-				if !queueDepsSucceeded(jobs, byID, jobs[i].Request.Depends) {
-					continue
-				}
-				if busyWS[jobs[i].Request.Workspace] {
-					continue
+			}
+			for policyErr == nil && len(active)+len(toStart) < queueMaxConcurrency {
+				i := sched.next(jobs, byID, book, now)
+				if i < 0 {
+					break
 				}
 				jobs[i].State = queueStateRunning
 				jobs[i].Phase, jobs[i].PhaseAt = "models", now
 				jobs[i].Updated = now
-				busyWS[jobs[i].Request.Workspace] = true
+
 				changed = true
 				toStart = append(toStart, queueDispatch{
 					id:  jobs[i].ID,
@@ -389,7 +396,7 @@ func Worker() error {
 				}
 			}
 
-			if len(active) > 0 || len(toStart) > 0 {
+			if len(active) > 0 || len(toStart) > 0 || (policyErr == nil && queueHasQueued(jobs) && book.hasExpiry(now)) {
 				idleSince = time.Time{}
 				return nil
 			}
@@ -421,7 +428,7 @@ func Worker() error {
 		for _, d := range toStart {
 			ctx, cancel := context.WithCancel(context.Background())
 			active[d.id] = cancel
-			go queueRunJob(ctx, home, d.id, d.req, doneCh)
+			go queueRunJob(context.WithValue(ctx, schedulerKey{}, sched.events), home, d.id, d.req, doneCh)
 		}
 
 		select {
@@ -524,6 +531,11 @@ func queueRunJob(ctx context.Context, home, id string, req Request, doneCh chan<
 				failure = "worker_panic"
 			}
 		}()
+		defer func() {
+			if !req.Demo && ctx.Err() == nil && finalState != queueStateQueued {
+				sendObservation(ctx, observation{success: finalState == queueStateSucceeded, limited: failure == "rate_limited", latency: time.Duration(executionMS) * time.Millisecond, group: groupFor(req)})
+			}
+		}()
 		stage = "models"
 		choice, err := selectWithProgress(ctx, queueCloneRequest(req), func(next string) error {
 			stage = next
@@ -543,6 +555,9 @@ func queueRunJob(ctx context.Context, home, id string, req Request, doneCh chan<
 			finalState = queueStateCanceled
 			finalMsg = "canceled"
 			return
+		}
+		if !req.Demo {
+			sendObservation(ctx, observation{quota: choice.Remaining})
 		}
 		model := choice.Model
 		if model == "" {
@@ -564,9 +579,28 @@ func queueRunJob(ctx context.Context, home, id string, req Request, doneCh chan<
 					canceled = true
 					return nil
 				}
+				// A lower live quota can arrive while several model lookups are in flight.
+				// Return surplus work to the queue before sending any user input.
+				if !req.Demo {
+					executing := 0
+					for _, other := range jobs {
+						if other.ID != id && other.State == queueStateRunning && other.Model != "" && !other.Request.Demo {
+							executing++
+						}
+					}
+					if executing >= quotaCap(choice.Remaining) {
+						jobs[i].State = queueStateQueued
+						jobs[i].Phase = ""
+						jobs[i].PhaseAt = time.Time{}
+						jobs[i].Updated = now
+						finalState = queueStateQueued
+						canceled = true
+						return queueWriteJobs(home, jobs)
+					}
+				}
 				if req.Continue != "" {
 					prev, ok, e := storeQueueReadSummaryIfExists(home, req.Continue)
-					if e != nil || !ok || prev.Job.Session == "" || prev.Job.Request.Workspace != req.Workspace || req.Transport != "acp" {
+					if e != nil || !ok || prev.Job.Session == "" || !sameProject(prev.Job.Request, req) || prev.Job.Request.Workspace != req.Workspace || req.Transport != "acp" {
 						return errContinuation
 					}
 					acpj.resume = prev.Job.Session
@@ -584,6 +618,9 @@ func queueRunJob(ctx context.Context, home, id string, req Request, doneCh chan<
 		}); err != nil {
 			finalState = queueStateFailed
 			finalMsg = "failed to persist job state before execution"
+			return
+		}
+		if finalState == queueStateQueued {
 			return
 		}
 		if canceled || ctx.Err() != nil {
@@ -784,6 +821,7 @@ func queueNewID(existing map[string]struct{}) (string, error) {
 }
 
 func queueCloneRequest(r Request) Request {
+	r.Claims = append([]string(nil), r.Claims...)
 	r.Targets = maps.Clone(r.Targets)
 	if r.Depends != nil {
 		deps := make([]string, len(r.Depends))

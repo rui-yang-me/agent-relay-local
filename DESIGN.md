@@ -30,11 +30,11 @@ Agent Relay Local（仓库 `agent-relay-local`）是面向 macOS / Linux 的本�
 
 主控 AI 可通过 CLI 或 MCP stdio 接入，两者均直接调用 `queue.go` 的同一套队列方法：
 
-- **CLI 公开命令**：包含 `help`、`submit`、`plan`、`status`、`list`、`result`、`cancel`、`retry`、`accept`、`stats`、`compare`、`gc`、`mcp`、`acp-probe`（另设私有命令 `_worker`）。
+- **CLI 公开命令**：包含 `help`、`submit`、`plan`、`status`、`list`、`result`、`cancel`、`retry`、`accept`、`stats`、`policy`、`compare`、`gc`、`mcp`、`acp-probe`（另设私有命令 `_worker`）。
   - `submit` / `plan` 参数仅含 `-demo`、`-file`、`-workspace`、`-kind auto|light|standard|design|complex`、`-model`、`-after`。
   - CLI 支持按需 `-file` 文件快照（提交时读取内容并拼入提示材料）；`plan` 仅调用 `Select` 预览选模与配额结果，不入队不执行。
   - `accept <id>` 显式验收成功任务，清理原输入并保留结果；`stats` 输出本地按模型聚合统计（含可用 Token）与目录字节占用（Antigravity 原生会话仅统计大小，绝不自动删除）；`gc` 手动强制执行清理。
-- **MCP stdio 工具**：保持原 6 个带 `relay_` 前缀的工具不变，即 `relay_submit`、`relay_status`、`relay_list`、`relay_result`、`relay_cancel`、`relay_retry`（不新增验收/统计/清理工具，不变更对外版本号）。`relay_submit` 仅接受结构化参数（文本 `prompt`、`kind`、`model`，布尔 `demo`，字符串数组 `depends`），不读取本地文件；其余单任务工具均通过 `id` 操作。
+- **MCP stdio 工具**：新增 `relay_policy`，保留 `relay_submit`、`relay_status`、`relay_list`、`relay_result`、`relay_cancel`、`relay_retry`（不新增验收/统计/清理工具，不变更对外版本号）。`relay_submit` 仅接受结构化参数（文本 `prompt`、`kind`、`model`，布尔 `demo`，字符串数组 `depends`），不读取本地文件；其余单任务工具均通过 `id` 操作。
 
 ### 3.2 按需 Worker 与本地队列
 
@@ -45,13 +45,13 @@ CLI / MCP ──▶ queue.go (Submit / Get / List / Cancel / Retry)
             RELAY_HOME (默认 ~/.agent-relay-local)
                   │ 按需 setsid 拉起独立 _worker
                   ▼
-          Worker() (并发=2, 同 workspace 串行) ──▶ provider.go (Select / Execute)
+          Worker() (默认 4，最多 8，同 workspace 默认串行) ──▶ provider.go (Select / Execute)
 ```
 
 - **存储、目录布局与迁移**：队列访问以跨进程 `flock` 互斥，状态写入采用临时文件原子 `rename` 落盘。`RELAY_HOME`（默认 `~/.agent-relay-local`）首次升级时从旧 `queue.json` 迁移为分目录结构：`active.json`（仅活跃任务）、`history/`（按任务 ID 存摘要）、`artifacts/`（分离保存终态输入与输出正文）、`stats.json`（长期按模型聚合统计，含可用 Token）、`logs/`（轮转并脱敏的日志）与 `tmp`（私有临时目录）。**升级提醒**：仅在所有旧实例停止后升级，不要混用新旧版本访问同一 `RELAY_HOME`。
 - **保留期、容量预算与按需清理**：成功任务可通过 `relay accept <id>` 显式验收（清输入、保留结果）；未验收或失败任务正文保留 7 天、摘要保留 90 天；`logs/` 最多 20MiB；历史总预算 200MiB，容量压力下可提前清理，但始终保护活跃任务及所需依赖，无全机硬限制。清理按需节流触发，**不承诺后台按点自动清理**，可手动执行 `relay gc` 强制回收；Antigravity 原生会话绝不自动删除（`relay stats` 仅统计大小）。结果过期后读取结果报错；`retry` 需要原输入，若原输入已清理则无法重试。
 - **按需后台执行**：`Submit` 立即返回 `id` 与 `state`，若尚无活跃 worker 则通过 `setsid` 启动脱离终端的独立 `_worker` 进程；无可执行任务后自动退出。
-- **并发与依赖**：默认并发 2，同一 `workspace` 串行。`depends` 指定的全部前置任务 `succeeded` 时才运行；任一前置失败、取消、中断或阻断时，后续任务直接标记为 `blocked`。
+- **并发与依赖**：[动态并发与工程加权轮询](SCHEDULING.md)，同一 `workspace` 默认串行。`depends` 指定的全部前置任务 `succeeded` 时才运行；任一前置失败、取消、中断或阻断时，后续任务直接标记为 `blocked`。
 
 ## 4. 自动选模、配额保护与下游执行
 
@@ -89,7 +89,7 @@ CLI / MCP ──▶ queue.go (Submit / Get / List / Cancel / Retry)
 | AI 适配 | 无原生模型与配额感知 | 通用任务编排，已支持 MCP 与 ACP | 原生 MCP stdio、分级选模与 10% 配额保留（ACP 与 CLI 共用独立安装的 `agy`） |
 | 取舍 | 适合通用命令托管 | 适合周期化固定工作流 | 放弃常驻服务与 UI，专注主控 AI 异步文本中继 |
 
-**资源与性能边界**：面向单机小队列场景，无活跃任务时不常驻进程；活跃状态收敛于 `active.json`（与 `history/`、`artifacts/` 分离），后台运行期间仅对活跃队列做 JSON 读写与 100ms 轮询，同时受并发 2 路独立 `agy` 子进程及独立短命监护进程开销影响。磁盘占用受按需节流清理与 `relay gc` 约束（成功可 `accept` 清输入，未验收/失败正文 7 天、摘要 90 天，`logs/` 最多 20MiB，历史预算 200MiB 且容量压力下可提前清理，保护活跃任务及所需依赖，无全机硬限制）；不承诺后台按点自动清理，绝不自动删除 Antigravity 原生会话。二进制体积、内存与 CPU 实际消耗应以实测为准。
+**资源与性能边界**：面向单机小队列场景，无活跃任务时不常驻进程；活跃状态收敛于 `active.json`（与 `history/`、`artifacts/` 分离），后台运行期间仅对活跃队列做 JSON 读写与 100ms 轮询，同时受最多并发 8 路独立 `agy` 子进程及独立短命监护进程开销影响。磁盘占用受按需节流清理与 `relay gc` 约束（成功可 `accept` 清输入，未验收/失败正文 7 天、摘要 90 天，`logs/` 最多 20MiB，历史预算 200MiB 且容量压力下可提前清理，保护活跃任务及所需依赖，无全机硬限制）；不承诺后台按点自动清理，绝不自动删除 Antigravity 原生会话。二进制体积、内存与 CPU 实际消耗应以实测为准。
 
 ## 8. 实用示例
 

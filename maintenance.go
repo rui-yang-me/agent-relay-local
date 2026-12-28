@@ -108,8 +108,8 @@ func cliCmdGC(args []string, stdout io.Writer) error {
 }
 
 func cliCmdStats(args []string, stdout io.Writer) error {
-	if err := cliCheckNoArgs("stats", args); err != nil {
-		return err
+	if len(args) > 0 {
+		return projectView(args, stdout, true)
 	}
 	home, err := queueHomeDir()
 	if err != nil {

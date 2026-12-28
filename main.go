@@ -230,6 +230,8 @@ func runCLI(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		err = cliCmdAccept(rest, stdout)
 	case "gc":
 		err = cliCmdGC(rest, stdout)
+	case "policy":
+		err = cliPolicy(rest, stdout)
 	case "compare":
 		err = cliCompare(rest, stdout)
 	case "stats":
@@ -261,17 +263,19 @@ func cliWriteUsage(w io.Writer) {
   relay submit [-demo] [-transport cli|acp|auto] [-continue jobID] [-format text|json|go|edits] [-kind auto|light|standard|design|complex] [-model id] [-workspace dir] [-after id,id] [-file path]... [prompt]
   relay plan [-demo] [-transport cli|acp|auto] [-continue jobID] [-format text|json|go|edits] [-kind auto|light|standard|design|complex] [-model id] [-workspace dir] [-after id,id] [-file path]... [prompt]
   relay status <id>
-  relay list
+  relay list [-here | -project alias]
   relay result <id>
   relay cancel <id>
   relay retry <id>
   relay accept <id>
   relay gc
+  relay policy status|set|pause|resume|reset|intent [-global | -project alias] [-mode auto|performance|economy|background] [-max-concurrency N] [-carbon-max N] [-weight N] [-ttl 2h | -persist] [instruction]
   relay compare CLI_ID ACP_ID
-  relay stats
+  relay stats [-here | -project alias | -projects]
   relay mcp
   relay acp-probe
 
+Scheduling for submit/plan: [-project alias] [-batch name] [-batch-max 1..8] [-mode mode] [-weight 1..8] [-snapshot] [-target path]...
 Default transport: auto (ACP first, CLI fallback only before prompt submission).
 `
 	_, _ = io.WriteString(w, usage)
@@ -296,6 +300,9 @@ func cliCmdPlan(args []string, stdin io.Reader, stdout io.Writer) error {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	if e := prepareProject(&req); e != nil {
+		return e
+	}
 	if req.Continue != "" {
 		home, e := queueHomeDir()
 		if e != nil {
@@ -309,6 +316,8 @@ func cliCmdPlan(args []string, stdin io.Reader, stdout io.Writer) error {
 	if err != nil {
 		return err
 	}
+	choice.Project = req.Project
+	choice.Mode = req.Mode
 	return cliWriteJSON(stdout, choice)
 }
 
@@ -325,8 +334,8 @@ func cliCmdStatus(args []string, stdout io.Writer) error {
 }
 
 func cliCmdList(args []string, stdout io.Writer) error {
-	if err := cliCheckNoArgs("list", args); err != nil {
-		return err
+	if len(args) > 0 {
+		return projectView(args, stdout, false)
 	}
 	jobs, err := List()
 	if err != nil {
@@ -458,6 +467,16 @@ func cliParseRequestArgs(cmd string, args []string, stdin io.Reader, requireProm
 		after     cliCSVFlag
 		files     cliMultiFlag
 	)
+	var options Request
+	var claims cliMultiFlag
+	fs.StringVar(&options.ProjectRoot, "project-root", os.Getenv("RELAY_PROJECT_ROOT"), "parent project of temporary snapshot")
+	fs.StringVar(&options.Alias, "project", os.Getenv("RELAY_PROJECT"), "project alias")
+	fs.StringVar(&options.Batch, "batch", "", "project-local batch")
+	fs.IntVar(&options.BatchMax, "batch-max", 0, "max parallel tasks in this batch")
+	fs.IntVar(&options.Weight, "weight", 0, "relative priority")
+	fs.StringVar(&options.Mode, "mode", "", "task or batch mode")
+	fs.BoolVar(&options.Snapshot, "snapshot", false, "allow concurrent independent snapshots")
+	fs.Var(&claims, "target", "relative file reservation")
 	fs.BoolVar(&demo, "demo", false, "run in demo mode")
 	fs.StringVar(&parent, "continue", "", "continue an ACP job in this workspace")
 	fs.StringVar(&transport, "transport", defaultTransport, "execution transport: cli, acp or auto")
@@ -472,6 +491,15 @@ func cliParseRequestArgs(cmd string, args []string, stdin io.Reader, requireProm
 		return Request{}, err
 	}
 
+	var invalidCap bool
+	fs.Visit(func(f *flag.Flag) {
+		if (f.Name == "batch-max" || f.Name == "weight") && f.Value.String() == "0" {
+			invalidCap = true
+		}
+	})
+	if invalidCap {
+		return Request{}, errors.New("explicit limits must be 1..8")
+	}
 	if parent != "" && (!queueValidID(parent) || transport != "acp" || demo) {
 		return Request{}, errContinuation
 	}
@@ -539,7 +567,7 @@ func cliParseRequestArgs(cmd string, args []string, stdin io.Reader, requireProm
 	}
 
 	return Request{
-		Continue: parent, Transport: transport,
+		ProjectRoot: options.ProjectRoot, Alias: options.Alias, Batch: options.Batch, BatchMax: options.BatchMax, Weight: options.Weight, Mode: options.Mode, Snapshot: options.Snapshot, Claims: claims, Continue: parent, Transport: transport,
 		Targets:   targets,
 		Format:    format,
 		Prompt:    prompt,
