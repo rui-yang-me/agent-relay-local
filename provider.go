@@ -239,7 +239,7 @@ func providerSelectModel(discovered map[string]struct{}, kind, reqModel string, 
 		family = "gemini-4-carbon-"
 	}
 	candidates := []string{family + "high", family + "medium"}
-	if kind == "light" || kind == "design" || remaining <= conserveAt {
+	if kind == "light" || kind == "complex" || remaining <= conserveAt {
 		candidates[0], candidates[1] = candidates[1], candidates[0]
 	}
 	for _, id := range candidates {

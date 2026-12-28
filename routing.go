@@ -27,9 +27,11 @@ func resolveKind(kind, prompt string) string {
 		return false
 	}
 	switch {
+	case has("架构设计", "架构方案", "方案设计", "设计方案", "系统设计", "architecture design", "system design", "design the architecture"):
+		return "design"
 	case has("并发", "竞态", "死锁", "时序", "状态机", "跨文件", "跨模块实现", "根因", "故障恢复", "复杂实现", "race condition", "deadlock", "concurrency", "concurrent", "state machine", "cross-file", "root cause"):
 		return "complex"
-	case has("方案设计", "设计方案", "架构", "方案取舍", "跨模块", "设计一个", "系统设计", "architecture", "system design", "trade-off", "tradeoff", "cross-module"):
+	case has("架构", "方案取舍", "跨模块", "设计一个", "architecture", "trade-off", "tradeoff", "cross-module"):
 		return "design"
 	case has("修复", "实现", "回归", "编写测试", "审查", "review", "implement", "regression", "bugfix"):
 		return "standard"

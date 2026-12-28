@@ -55,7 +55,7 @@ CLI / MCP ──▶ queue.go (Submit / Get / List / Cancel / Retry)
 
 ## 4. 自动选模、配额保护与下游执行
 
-- **自动选模与配额**　CLI 与 MCP 默认 auto，按任务描述的中英文关键词分级。复杂实现（complex）优先 Carbon High，架构方案（design）优先 Carbon Medium，常规任务（standard）优先 Neon High，摘要与归纳（light）优先 Neon Medium。可显式指定 kind 或 Gemini 模型。五小时和周额度取较小值，不超过 25% 时自动优先同系列 Medium，首选缺失时尝试同系列另一档。额度未知或不超过 10% 时阻断，显式指定的模型不可用时不替换。
+- **自动选模与配额**　CLI 与 MCP 默认 auto，按任务描述的中英文关键词分级。复杂实现（complex）优先 Carbon Medium，架构方案（design）优先 Carbon High。明确的“架构设计”“系统设计”等短语优先于并发、时序等关键词。常规任务（standard）优先 Neon High，摘要与归纳（light）优先 Neon Medium。可显式指定 kind 或 Gemini 模型。五小时和周额度取较小值，不超过 25% 时自动优先同系列 Medium，首选缺失时尝试同系列另一档。额度未知或不超过 10% 时阻断，显式指定的模型不可用时不替换。
 - **配额保留**：取 5 小时余量与周余量的较小值填入 `Choice.Remaining`；`Choice.Reset` 仅在选模预览可用时返回，`Job` 无此字段。若任一维度 `<= 10%` 或余量未知，任务立即置为 `blocked`，不承诺在 `blocked` 记录中保存 `Reset`。同配额池内切换模型不补充额度，降级不绕过 10% 保留线。
 - **下游执行与 Demo**：v0.1 中 ACP 仅做握手探测，CLI 下游真实路径调用本机独立安装的 `agy --sandbox --disable-slash-commands --print-timeout 0`（单任务不限时），在独立临时目录运行并解析 JSON 输出，候选文本仅写入 `Job.Output`，不落仓不自动验收；权限保护与 `--sandbox` 不等同于强隔离。`Demo=true` 时 `Select` 与 `Execute` 走本地模拟路径，无需登录外部工具即可联调队列。
 
