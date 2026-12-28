@@ -223,3 +223,14 @@ func TestCooldownSurvivesWorkerRestart(t *testing.T) {
 		t.Fatal(next.window)
 	}
 }
+
+func TestCarbonReservationMatchesTrimmedRequest(t *testing.T) {
+	for _, kind := range []string{"design", "complex"} {
+		if !carbon(Request{Kind: kind, Model: "  "}) {
+			t.Fatal("blank override lost Carbon reservation", kind)
+		}
+		if carbon(Request{Kind: kind, Model: "gemini-4-hydrogen-high"}) {
+			t.Fatal("explicit Hydrogen consumed Carbon capacity")
+		}
+	}
+}

@@ -71,6 +71,7 @@ func failureCodeFromMessage(raw string) string {
 	case "requested model not found",
 		"no eligible gemini model available",
 		"requested model must be a Gemini Neon or Carbon model",
+		"requested model must be a Gemini Hydrogen, Neon or Carbon model",
 		"invalid model":
 		return failureCodeModelUnavailable
 	case "agy response reported denied actions":

@@ -30,6 +30,7 @@ func TestFailureCode(t *testing.T) {
 		{name: "model_not_found", err: errors.New("requested model not found"), want: failureCodeModelUnavailable},
 		{name: "model_none_eligible", err: errors.New("no eligible gemini model available"), want: failureCodeModelUnavailable},
 		{name: "model_disallowed", err: errors.New("requested model must be a Gemini Neon or Carbon model"), want: failureCodeModelUnavailable},
+		{name: "model_family", err: errors.New("requested model must be a Gemini Hydrogen, Neon or Carbon model"), want: failureCodeModelUnavailable},
 		{name: "model_invalid", err: errors.New("invalid model"), want: failureCodeModelUnavailable},
 		{name: "invalid_usage_json", err: errors.New("invalid usage json"), want: failureCodeInvalidResponse},
 		{name: "usage_failed", err: errors.New("usage query did not succeed"), want: failureCodeInvalidResponse},

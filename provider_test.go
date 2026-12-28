@@ -452,3 +452,19 @@ func TestProviderExecuteRelativeRelayHome(t *testing.T) {
 		t.Fatalf("expected no leftover tmp entries, got %d", len(entries))
 	}
 }
+
+func TestHydrogenSelection(t *testing.T) {
+	for _, level := range []string{"low", "medium", "high", "xhigh"} {
+		id := "gemini-4-hydrogen-" + level
+		providerTestInstallAgy(t, providerTestAgyConfig{modelsOut: providerTestModels + "\n" + id + "  Gemini Hydrogen", usageOut: providerTestUsageJSON(.61, .8)})
+		got, err := Select(context.Background(), Request{Kind: "standard", Model: id, Prompt: "test"})
+		if err != nil || got.Model != id {
+			t.Fatalf("%s: %+v %v", id, got, err)
+		}
+	}
+	for _, bad := range []string{"other-hydrogen-high", "gemini-4-hydrogenous-high", "gemini-4-hydrogen-high --unsafe"} {
+		if providerIsSupportedGemini(bad) {
+			t.Fatal(bad)
+		}
+	}
+}

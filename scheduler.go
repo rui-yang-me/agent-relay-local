@@ -28,7 +28,7 @@ type scheduler struct {
 }
 
 func carbon(r Request) bool {
-	if r.Model != "" {
+	if strings.TrimSpace(r.Model) != "" {
 		return strings.Contains(strings.ToLower(r.Model), "carbon")
 	}
 	return r.Kind == "complex" || r.Kind == "design"

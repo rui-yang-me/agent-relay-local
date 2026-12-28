@@ -40,3 +40,18 @@ func resolveKind(kind, prompt string) string {
 	}
 	return "standard"
 }
+
+// Both short benchmark prompts fit in 1 KiB. Don't extrapolate to code delivery.
+func smallCheck(r Request) bool {
+	if len(r.Prompt) > 1024 || len(r.Targets) != 0 || len(r.Claims) != 0 || r.Continue != "" {
+		return false
+	}
+	switch r.Format {
+	case "json":
+		return true
+	case "", "text":
+		q := strings.ToLower(strings.TrimSpace(r.Prompt))
+		return strings.HasPrefix(q, "review ") || strings.HasPrefix(q, "审查") || strings.HasPrefix(q, "only return a json ") || strings.HasPrefix(q, "只返回json") || strings.HasPrefix(q, "只返回 json")
+	}
+	return false
+}

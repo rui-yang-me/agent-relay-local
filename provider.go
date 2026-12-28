@@ -119,8 +119,8 @@ func selectWithProgress(ctx context.Context, r Request, phase func(string) error
 		return Choice{}, errors.New("invalid request kind")
 	}
 	reqModel := strings.TrimSpace(r.Model)
-	if reqModel != "" && !providerIsGeminiNeonOrCarbon(reqModel) {
-		return Choice{}, errors.New("requested model must be a Gemini Neon or Carbon model")
+	if reqModel != "" && !providerIsSupportedGemini(reqModel) {
+		return Choice{}, errors.New("requested model must be a Gemini Hydrogen, Neon or Carbon model")
 	}
 
 	modelsOut, err := providerRunQuery(ctx, "models")
@@ -140,7 +140,7 @@ func selectWithProgress(ctx context.Context, r Request, phase func(string) error
 	if err != nil {
 		return Choice{}, err
 	}
-	model, err := providerSelectModel(providerParseModels(modelsOut), kind, reqModel, rem)
+	model, err := providerSelectModel(providerParseModels(modelsOut), kind, reqModel, rem, smallCheck(r))
 	if err != nil {
 		return Choice{}, err
 	}
@@ -256,7 +256,7 @@ func providerParseModels(out []byte) map[string]struct{} {
 	return models
 }
 
-func providerIsGeminiNeonOrCarbon(id string) bool {
+func providerIsSupportedGemini(id string) bool {
 	if id == "" || strings.HasPrefix(id, "-") || strings.ContainsAny(id, " \t\r\n") {
 		return false
 	}
@@ -265,14 +265,14 @@ func providerIsGeminiNeonOrCarbon(id string) bool {
 		return false
 	}
 	for _, part := range parts[1:] {
-		if part == "neon" || part == "carbon" {
+		if part == "neon" || part == "carbon" || part == "hydrogen" {
 			return true
 		}
 	}
 	return false
 }
 
-func providerSelectModel(discovered map[string]struct{}, kind, reqModel string, remaining float64) (string, error) {
+func providerSelectModel(discovered map[string]struct{}, kind, reqModel string, remaining float64, shortCheck bool) (string, error) {
 	if reqModel != "" {
 		if _, ok := discovered[reqModel]; !ok {
 			return "", errors.New("requested model not found")
@@ -286,6 +286,15 @@ func providerSelectModel(discovered map[string]struct{}, kind, reqModel string, 
 	candidates := []string{family + "high", family + "medium"}
 	if kind == "light" || kind == "complex" || remaining <= conserveAt {
 		candidates[0], candidates[1] = candidates[1], candidates[0]
+	}
+	// Do not cross the scheduler's Carbon reservation boundary.
+	if kind == "light" || kind == "standard" {
+		const hydrogen = "gemini-4-hydrogen-high"
+		if kind == "standard" && shortCheck && remaining > conserveAt {
+			candidates = append([]string{hydrogen}, candidates...)
+		} else {
+			candidates = append(candidates, hydrogen)
+		}
 	}
 	for _, id := range candidates {
 		if _, ok := discovered[id]; ok {

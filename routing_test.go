@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -47,5 +48,84 @@ func TestRouteBeforeFiles(t *testing.T) {
 	r, err := cliParseRequestArgs("submit", []string{"-workspace", d, "-file", "ref.txt", "整理摘要"}, nil, true)
 	if err != nil || r.Kind != "light" {
 		t.Fatalf("%s %v", r.Kind, err)
+	}
+}
+
+func TestHydrogenFallbackBoundaries(t *testing.T) {
+	const h = "gemini-4-hydrogen-high"
+	const n = "gemini-4-neon-high"
+	const m = "gemini-4-neon-medium"
+	const c = "gemini-4-carbon-medium"
+	for _, tc := range []struct {
+		kind      string
+		remaining float64
+		explicit  string
+		available []string
+		want      string
+	}{
+		{"standard", .8, "", []string{h}, h},
+		{"light", .8, "", []string{h}, h},
+		{"standard", .25, "", []string{h, n, m}, m},
+		{"standard", .25, "", []string{h, n}, n},
+		{"standard", .8, n, []string{h}, ""},
+		{"standard", .8, h, []string{n}, ""},
+		{"standard", .8, "", []string{c}, ""},
+		{"design", .8, "", []string{h, n}, ""},
+		{"complex", .8, "", []string{h, n, c}, c},
+		{"light", .8, n, []string{h, n}, n},
+	} {
+		models := map[string]struct{}{}
+		for _, id := range tc.available {
+			models[id] = struct{}{}
+		}
+		got, err := providerSelectModel(models, tc.kind, tc.explicit, tc.remaining, false)
+		if got != tc.want || (err != nil) != (tc.want == "") {
+			t.Errorf("%+v: %q, %v", tc, got, err)
+		}
+	}
+}
+
+func TestHydrogenQuotaProtection(t *testing.T) {
+	const h = "gemini-4-hydrogen-high"
+	for _, q := range [][2]float64{{.1, .9}, {.8, .1}} {
+		providerTestInstallAgy(t, providerTestAgyConfig{modelsOut: h, usageOut: providerTestUsageJSON(q[0], q[1])})
+		for _, id := range []string{"", h} {
+			if _, err := Select(t.Context(), Request{Model: id, Kind: "light", Prompt: "test"}); err == nil || diagnoseError(err) != failureCodeQuotaLow {
+				t.Fatalf("%v %q: %v", q, id, err)
+			}
+		}
+	}
+}
+
+func TestSmallChecks(t *testing.T) {
+	const h = "gemini-4-hydrogen-high"
+	const n = "gemini-4-neon-high"
+	const m = "gemini-4-neon-medium"
+	models := providerParseModels([]byte(h + "\n" + n + "\n" + m + "\ngemini-4-carbon-medium"))
+	for _, tc := range []struct {
+		r    Request
+		rem  float64
+		want string
+	}{
+		{Request{Prompt: "Review this function"}, .26, h},
+		{Request{Prompt: "审查边界"}, .25, m},
+		{Request{Prompt: "Review code", Format: "go"}, .9, n},
+		{Request{Prompt: "Review code", Format: "edits"}, .9, n},
+		{Request{Prompt: "Review code", Claims: []string{"main.go"}}, .9, n},
+		{Request{Prompt: "Review code", Continue: "previous"}, .9, n},
+		{Request{Prompt: "Review concurrency"}, .9, "gemini-4-carbon-medium"},
+		{Request{Prompt: "审查代码", Model: n}, .9, n},
+		{Request{Prompt: "Only return a JSON array"}, .9, h},
+		{Request{Prompt: "实现一个功能"}, .9, n},
+		{Request{Prompt: "只返回 JSON 数组"}, .9, h},
+		{Request{Prompt: strings.Repeat("x", 1024), Format: "json"}, .9, h},
+		{Request{Prompt: strings.Repeat("x", 1025), Format: "json"}, .9, n},
+		{Request{Prompt: "整理摘要", Format: "json"}, .9, m},
+	} {
+		r := tc.r
+		got, err := providerSelectModel(models, resolveKind(r.Kind, r.Prompt), r.Model, tc.rem, smallCheck(r))
+		if err != nil || got != tc.want {
+			t.Errorf("%+v: got %s %v", tc, got, err)
+		}
 	}
 }
