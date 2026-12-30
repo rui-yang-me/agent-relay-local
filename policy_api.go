@@ -114,7 +114,7 @@ func projectView(args []string, out io.Writer, stats bool) error {
 		}
 		c := sums[k]
 		c.Jobs++
-		if j.State == queueStateSucceeded {
+		if displayState(j) == queueStateSucceeded {
 			c.Succeeded++
 		}
 		if u := j.Usage; u != nil {

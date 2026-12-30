@@ -79,6 +79,9 @@ func Submit(r Request) (Job, error) {
 		for i := range *jobs {
 			other := (*jobs)[i]
 			for _, dep := range r.Depends {
+				if other.ID == dep && !releaseOK(other) {
+					return false, errors.New("dependency not verified")
+				}
 				if other.ID == dep && !sameProject(other.Request, r) {
 					return false, errors.New("dependency belongs to another project")
 				}
@@ -103,6 +106,9 @@ func Submit(r Request) (Job, error) {
 			State:   queueStateQueued,
 			Created: now,
 			Updated: now,
+		}
+		if r.managed {
+			job.Verification = "pending"
 		}
 		*jobs = append(*jobs, job)
 		queuePropagateBlocked(*jobs, now)
@@ -260,6 +266,9 @@ func Retry(id string) (Job, error) {
 			State:   queueStateQueued,
 			Created: now,
 			Updated: now,
+		}
+		if orig.Verification != "" {
+			return false, errors.New("rerun the isolated verification plan instead")
 		}
 		*jobs = append(*jobs, job)
 		queuePropagateBlocked(*jobs, now)
@@ -1064,7 +1073,7 @@ func queuePropagateBlocked(jobs []Job, now time.Time) bool {
 func queueDepsSucceeded(jobs []Job, byID map[string]int, deps []string) bool {
 	for _, depID := range deps {
 		idx, ok := byID[depID]
-		if !ok || jobs[idx].State != queueStateSucceeded {
+		if !ok || !releaseOK(jobs[idx]) || jobs[idx].State != queueStateSucceeded {
 			return false
 		}
 	}

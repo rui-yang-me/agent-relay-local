@@ -243,3 +243,35 @@ RELAY_TEST_IMAGE="$image" go test -count=1 -run TestOfflineIsolate .
 - 同一 worker、同一登录上下文仅合并同时进行的相同预检，结束即失效。推理不合并。不同 CLI 进程、账号切换不共享结果。连续三项不同任务在 30 秒内同通道同类网络故障或限流会冷却 60 秒，再试一个新的合规任务。支持 ACP 错误 data.retry_after 整数秒。任务自身失败不重放，鉴权错误需处理登录。通道冷却为进程内状态，原有调度降载机制保留。
 - repo 和 isolated 只在原快照与既定范围内允许一次返工。evidence 记录离线测试、补丁生成及应用，最终仍待人工评审。风险关键词只辅助拦截，不能取代权限边界。
 - 普通任务等待超过 60 秒且其他项目已有性能任务时，可以竞争已有的性能并发额度。压力、全局上限、额度、项目限制和写冲突检查继续生效。详见 [试验记录](HELIUM-TRIAL.md)。
+
+### 本地候选版的交付判定
+
+开发任务使用 `relay isolate` 或 `relay repo`，并用本版源码重新构建检查镜像。模型返回补丁后先显示 pending。检查器在断网容器内运行计划，Go 测试必须编译并明确通过指定顶层用例，缺失、跳过、日志证据不足均不放行。repo 的 Node 步骤按计划检查语法或执行 .test.js，单纯语法检查不能证明业务正确。普通 submit 没有检查计划，生成成功仍以 delivery=candidate 或 generated 表示。旧统计中的 succeeded 反映传输状态，不等同验收。
+
+- 可归因的编译或测试失败最多自动返工一次。只反馈相关错误，去重后最多 1800 字节。基础设施错误、敏感输出、源码变动或范围不明时转人工复核。
+- 用 status 或 list 查看 delivery。superseded 为被返工替代，rejected 为未通过。以上状态和 pending 均不可取结果、accept 或作为下游依赖。中断后保留未验证状态，重新执行原计划，不裸重试。verified 表示当前隔离快照通过，需审查候选目录再手动 accept，不自动合入源仓库。
+- 同一私有目录和相同运行环境的并发进程可合并正在进行的模型与额度查询。结果不落盘、不跨批缓存，不复用推理。等待异常可见 wait_advice，提示排队、预检、会话建立、首输出或静默阶段，不自动重复派发。
+
+### 跨语言验证与自动返工（候选版）
+
+在目标工程根目录执行。先用 `relay verify -suggest package.json Makefile .github/workflows/ci.yml` 提取建议，只传实际存在的相对路径。支持常见项目清单、GitHub Actions 和 GitLab CI 的部分命令。建议只读，本地解析，不执行完整流水线，不把隐藏 CI 文件发给模型。请先核查脚本内容、选定工具链和需要执行的步骤。没有匹配项时用工程已有的命令显式填计划。
+
+使用 `sh scripts/build-verify-image.sh 本地工具链镜像ID` 为受信任的 Linux amd64 或 arm64 镜像加入本版 /check。此脚本依赖 Docker 兼容的传统构建器。也可在内部工具链镜像中直接 COPY 同架构静态编译的 cmd/relay-go-check 到 /check。使用生成的本地镜像 ID，绝不使用浮动标签。Go 专用镜像仍可由 scripts/build-isolated-image.sh 构建。依赖和编译器必须已在镜像内，运行时不拉取、不挂载宿主目录。
+
+举例，在光哨 ops/check 目录，用 `relay verify /安全目录/budget.json` 执行以下计划。将 image 替换为前一步所得的 sha256 ID。
+
+```json
+{
+  "image": "sha256:<64位十六进制摘要>",
+  "files": ["camera_budget.py", "test_camera_budget.py"],
+  "build": ["python3", "-m", "py_compile", "camera_budget.py"],
+  "test": ["python3", "-m", "unittest", "test_camera_budget"],
+  "format": "unittest"
+}
+```
+
+- 默认仅验证，不调用模型。要在独立副本生成补丁，增加 task、targets（仅列待改源码）和可选 rounds（含首轮，默认 2，最多 2）。检查计划属于可信操作输入，不能将模型回复或未经审查的 CI 直接当作计划。开发模式中 files 中的内容会作为模型上下文。只选获授权的无敏感文本文件，单计划最多 256 个文件、合计 128 KiB，同一计划只有一个责任任务。大型工程可调用已封装的构建入口或用原有 repo 命令。
+- build 和 test 为参数数组，在同一临时容器按序运行。可调用 make、npm、python3、go 等工具或现有构建脚本。文本快照不保留可执行位，用解释器显式运行脚本。编译输出与测试证据分开，各阶段最多 32 KiB，单轮最长 8 分钟。两个进程都需成功，测试还需匹配 go（详细输出）、unittest、pytest、tap 或 marker。marker 需指定独立完整行，适合已有自检程序，只证明该行出现，不证明覆盖率。
+- 基线失败与候选失败按来源记录 compile 或 test。仅向本任务传递压缩诊断。工具缺失、无用例、缺少通过证据、源码变化或检查器异常均终止，不为这些情况追加推理。报错再跑时检查 stdout 的 evidence 记录与退出码。验证通过只代表所列快照及所选测试，审查候选目录后再合入。直接 submit 不会隐式执行项目脚本。
+
+复验命令为 `python3 scripts/check_verify.py 候选版绝对路径 Go检查镜像ID Python检查镜像ID`，在 Relay 仓库根目录执行。该脚本只对选定 Go 和 Python 模块运行验证，不提交推理任务。包含零用例、跳过、工具缺失、构建伪通过、失败退出码和超量输出反例。对使用独立测试框架的项目，优先让项目脚本在真实测试通过后输出唯一 marker，勿把通用成功提示当作证明。

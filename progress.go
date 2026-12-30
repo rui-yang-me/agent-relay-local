@@ -39,6 +39,9 @@ func jobProgress(j Job, now time.Time) Progress {
 		now = j.Updated
 		phase = state
 	}
+	if state == queueStateSucceeded && !releaseOK(j) {
+		phase = displayState(j)
+	}
 	return Progress{Phase: phase, ElapsedMS: progressClampMS(j.Created, now), PhaseMS: progressClampMS(start, now)}
 }
 

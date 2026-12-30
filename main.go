@@ -209,6 +209,8 @@ func runCLI(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 
 	var err error
 	switch cmd {
+	case "verify":
+		err = cliVerify(rest, stdout)
 	case "repo":
 		err = cliRepo(rest, stdout)
 	case "isolate":
@@ -272,6 +274,7 @@ func cliWriteUsage(w io.Writer) {
 	fmt.Fprintln(w, "  relay pause|resume|cancel|messages|clear -id ID | -project here|ALIAS [-batch NAME] | -batch NAME")
 	const usage = `Usage:
   relay help
+  relay verify plan.json | verify -suggest FILE...
   relay repo plan.json
   relay isolate -image sha256:... -file go.mod -file path.go -target path.go [-red path_test.go] [-rounds 2] task
   relay submit [-demo] [-transport cli|acp|auto] [-continue jobID] [-format text|json|go|edits] [-kind auto|light|standard|multi|design|complex] [-model id] [-workspace dir] [-after id,id] [-file path]... [prompt]
@@ -371,11 +374,11 @@ func cliCmdResult(args []string, stdout io.Writer) error {
 	if err != nil {
 		return err
 	}
-	if job.State != "succeeded" {
+	if displayState(job) != "succeeded" {
 		if job.Message != "" {
-			return fmt.Errorf("job %s is in state %q: %s", job.ID, job.State, job.Message)
+			return fmt.Errorf("job %s is in state %q: %s", job.ID, displayState(job), job.Message)
 		}
-		return fmt.Errorf("job %s is in state %q (expected succeeded)", job.ID, job.State)
+		return fmt.Errorf("job %s is in state %q (expected succeeded)", job.ID, displayState(job))
 	}
 	if job.Output == "" {
 		return fmt.Errorf("job %s result has expired or is empty", job.ID)
@@ -916,7 +919,7 @@ func cliToJobView(j Job) cliJobView {
 			Demo:      j.Request.Demo,
 			Depends:   j.Request.Depends,
 		},
-		State:   j.State,
+		State:   displayState(j),
 		Model:   j.Model,
 		Message: j.Message,
 		Created: j.Created,

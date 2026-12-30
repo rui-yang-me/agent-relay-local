@@ -29,7 +29,7 @@ func resolveContinuation(home string, r *Request) error {
 			break
 		}
 	}
-	if pending(p) > 0 || p.Mail.Steering || !found || p.Session == "" || !sameProject(p.Request, *r) || p.Request.Workspace != r.Workspace || p.Cancel || (p.State != queueStateSucceeded && p.State != queueStateInterrupted && p.State != queueStateRunning) {
+	if !releaseOK(p) || pending(p) > 0 || p.Mail.Steering || !found || p.Session == "" || !sameProject(p.Request, *r) || p.Request.Workspace != r.Workspace || p.Cancel || (p.State != queueStateSucceeded && p.State != queueStateInterrupted && p.State != queueStateRunning) {
 		return errContinuation
 	}
 	for _, j := range jobs {

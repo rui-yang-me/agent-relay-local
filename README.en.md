@@ -155,3 +155,15 @@ Pause drains the current turn. Resume releases queued work. Clear drops unsent m
 ### Candidate diagnostics
 
 The worker uses RELAY_MODEL_POLICY for live routing. Legacy shadow settings are ignored. stages_ms omits unknown times. accepted_at requires explicit acceptance. Coalescing is limited to concurrent preflights in one worker. Per-channel upstream failures can open a 60-second circuit with a single recovery probe. Isolated and repo plans allow at most two implementation rounds, then require human review.
+
+### Candidate delivery checks
+
+Use isolate or repo for development and rebuild the offline checker image. Managed generations stay pending until the plan passes. Go checks require explicit PASS evidence for the selected top-level tests. Missing or skipped tests block release. A Node syntax check alone does not exercise business behavior. At most one eligible repair receives deduplicated failure feedback capped at 1800 bytes. Pending, rejected and superseded jobs cannot release results, dependencies or acceptance. Rerun the plan after an interrupted check. Review the verified snapshot before accepting. Ordinary submissions and historical success counts describe generation, not a verified build.
+
+Concurrent processes sharing a private home and equivalent environment may join live quota and model discovery only. No persistent response cache or automatic inference replay. Inspect delivery and wait_advice on status/list.
+
+### Cross-language candidate
+
+Run `relay verify -suggest FILE...` on selected manifests and CI files to discover commands locally. This is a conservative suggestion list, not a CI interpreter. Review the actual scripts. Use `sh scripts/build-verify-image.sh LOCAL_LINUX_IMAGE_ID` to add /check to a trusted, pre-provisioned toolchain (Docker legacy builder), or copy the static Linux checker into your image. Pin the resulting ID.
+
+Run `relay verify plan.json` with image, files, build and test argv arrays, and format (go verbose, unittest, pytest, tap, or marker with a separate exact marker line). This defaults to checks only. For isolated edits add task and targets. Up to two generation attempts share one owner and rerun both stages. Only selected files are included (256 text files, 128 KiB combined) and sent to the model in edit mode. Each stage has a 32 KiB output limit. Tools run offline and share a disposable working directory. Treat plans as trusted operator input. A verified snapshot still needs review. See README.md for a sample.

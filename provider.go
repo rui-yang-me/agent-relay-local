@@ -473,8 +473,10 @@ func providerAllowedFinishReason(reason string) bool {
 
 func providerRunQuery(ctx context.Context, args ...string) ([]byte, error) {
 	return shareQuery(ctx, strings.Join(args, "\x00"), func(ctx context.Context) ([]byte, error) {
-		return retryQuery(ctx, providerQueryTimeout, providerQueryRetryDelay, func(attempt context.Context) ([]byte, error) {
-			return providerRunAgy(attempt, os.TempDir(), providerMaxQueryOutput, args...)
+		return livePreflight(ctx, strings.Join(args, "\x00"), func(ctx context.Context) ([]byte, error) {
+			return retryQuery(ctx, providerQueryTimeout, providerQueryRetryDelay, func(attempt context.Context) ([]byte, error) {
+				return providerRunAgy(attempt, os.TempDir(), providerMaxQueryOutput, args...)
+			})
 		})
 	})
 }

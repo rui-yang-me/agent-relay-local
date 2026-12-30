@@ -59,9 +59,12 @@ func check() error {
 		}
 	}
 	if repo {
+		if len(os.Args) == 3 && os.Args[1] == "verify" {
+			return generic(os.Args[2])
+		}
 		return runRepo(os.Args[1:])
 	}
-	c := exec.Command("/go/bin/go", "test", "-mod=readonly", "-count=1", "-timeout=25s", "./...")
+	c := exec.Command("/go/bin/go", "test", "-mod=readonly", "-count=1", "-timeout=25s", "-v", "./...")
 	c.Env = []string{"HOME=/work", "GOCACHE=/work/cache", "GOPATH=/work/gopath", "GOPROXY=off", "GOSUMDB=off", "GOTOOLCHAIN=local", "GOWORK=off", "GOENV=off", "CGO_ENABLED=0", "GOMAXPROCS=2", "TMPDIR=/work", "PATH=/go/bin"}
 	c.Stdout = os.Stdout
 	c.Stderr = os.Stderr

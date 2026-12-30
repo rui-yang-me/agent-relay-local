@@ -128,6 +128,9 @@ func runControl(c ControlRequest) (any, error) {
 			}
 			switch c.Action {
 			case "send":
+				if !releaseOK(*j) {
+					return false, errors.New("isolated validation locks the task scope")
+				}
 				if j.Request.Demo || j.Request.Transport != "acp" && !(j.Request.Transport == "auto" && j.Session != "") {
 					return false, errors.New("send requires ACP, no CLI fallback")
 				}

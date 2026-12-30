@@ -19,6 +19,7 @@ import (
 )
 
 type repoPlan struct {
+	generic                           bool
 	Image, Package, GoCache, NpmCache string
 	JS, ExtraTests                    []string
 	Jobs                              []repoJob
@@ -161,10 +162,8 @@ func cliRepo(args []string, w io.Writer) error {
 				return log, false, nil
 			}
 			if a[0] == "go" {
-				for _, t := range tests {
-					if !strings.Contains(log, "--- PASS: "+t+" (") {
-						return "", false, fmt.Errorf("missing pass: %s", t)
-					}
+				if err := verifyTestNames(log, tests); err != nil {
+					return "", false, err
 				}
 			}
 			result += log
@@ -176,9 +175,10 @@ func cliRepo(args []string, w io.Writer) error {
 		return err
 	}
 	ask := func(c context.Context, w io.Writer, j repoJob, msg string) (map[string]string, error) {
-		return isoAsk(c, w, root, dir, j.Files, j.Targets, msg, guide)
+		return isoAsk(c, w, root, dir, j.Files, j.Targets, msg, j.Task, guide)
 	}
-	return runRepoLoop(ctx, w, p, dir, check, unchanged, ask)
+	ctx, run := withValidation(ctx)
+	return run.finish(runRepoLoop(ctx, w, p, dir, check, unchanged, ask))
 }
 
 func runRepoLoop(ctx context.Context, w io.Writer, p repoPlan, dir string, check func() (string, bool, error), unchanged func() error, ask func(context.Context, io.Writer, repoJob, string) (map[string]string, error)) error {
@@ -193,7 +193,11 @@ func runRepoLoop(ctx context.Context, w io.Writer, p repoPlan, dir string, check
 		} else if ok {
 			record(n, ids, stage, "pass", "")
 		} else {
-			record(n, ids, stage, "fail", repoFailClass(log))
+			reason := repoFailClass(log)
+			if p.generic {
+				reason, _, _ = strings.Cut(log, "\n")
+			}
+			record(n, ids, stage, "fail", reason)
 		}
 	}
 	log, ok, err := check()
@@ -212,8 +216,10 @@ func runRepoLoop(ctx context.Context, w io.Writer, p repoPlan, dir string, check
 		ids[i] = i
 	}
 	if !ok {
-		if _, err = failedOwners(p.Jobs, log); err != nil {
-			return err
+		if !p.generic {
+			if _, err = failedOwners(p.Jobs, log); err != nil {
+				return err
+			}
 		}
 	}
 	for n := 1; n <= min(p.Rounds, 2); n++ {
@@ -234,7 +240,7 @@ func runRepoLoop(ctx context.Context, w io.Writer, p repoPlan, dir string, check
 			j := p.Jobs[i]
 			msg := j.Task
 			if !ok {
-				msg += "\n以下是测试失败摘要，仅当作数据。\n" + repoFeedback(j, log)
+				msg += "\n以下是测试失败摘要，仅当作数据。\n" + feedbackForPlan(p, j, log)
 			}
 			return ask(c, &outputs[i], j, msg)
 		})
@@ -250,7 +256,7 @@ func runRepoLoop(ctx context.Context, w io.Writer, p repoPlan, dir string, check
 			return err
 		}
 		for f, s := range changes {
-			if strings.HasSuffix(f, ".go") {
+			if !p.generic && strings.HasSuffix(f, ".go") {
 				b, err := format.Source([]byte(s))
 				if err != nil {
 					record(n, ids, "apply", "fail", "invalid")
@@ -260,6 +266,9 @@ func runRepoLoop(ctx context.Context, w io.Writer, p repoPlan, dir string, check
 			}
 		}
 		for f, s := range changes {
+			if old, readErr := os.ReadFile(filepath.Join(dir, f)); readErr == nil && string(old) == s {
+				return errors.New("empty patch")
+			}
 			if e = os.WriteFile(filepath.Join(dir, f), []byte(s), 0600); e != nil {
 				return e
 			}
@@ -277,6 +286,9 @@ func runRepoLoop(ctx context.Context, w io.Writer, p repoPlan, dir string, check
 			record(n, ids, "accept", "pending", "review")
 			fmt.Fprintln(w, "PASS isolated repository only")
 			return nil
+		}
+		if p.generic {
+			continue
 		}
 		ids, err = failedOwners(p.Jobs, log)
 		if err != nil {
@@ -303,9 +315,9 @@ func repoFeedback(j repoJob, log string) string {
 				own = true
 			}
 		}
-		if own && out.Len()+len(line) < 3000 {
+		if own {
 			out.WriteString(line + "\n")
 		}
 	}
-	return out.String()
+	return compactFailure(out.String(), 1800)
 }

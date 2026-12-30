@@ -713,7 +713,7 @@ func mcpToolDefinitions() []mcpTool {
 func mcpToJobSummary(job Job) mcpJobSummary {
 	return mcpJobSummary{
 		JobDiagnostics: diagnostics(job), ID: job.ID,
-		State:   job.State,
+		State:   displayState(job),
 		Kind:    job.Request.Kind,
 		Model:   job.Model,
 		Demo:    job.Request.Demo,
@@ -726,9 +726,12 @@ func mcpToJobSummary(job Job) mcpJobSummary {
 }
 
 func mcpToJobResult(job Job) mcpJobResult {
+	if !releaseOK(job) {
+		job.Output = ""
+	}
 	return mcpJobResult{
 		JobDiagnostics: diagnostics(job), ID: job.ID,
-		State:   job.State,
+		State:   displayState(job),
 		Kind:    job.Request.Kind,
 		Model:   job.Model,
 		Demo:    job.Request.Demo,

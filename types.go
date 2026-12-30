@@ -3,6 +3,7 @@ package main
 import "time"
 
 type Request struct {
+	managed     bool
 	ProjectRoot string   `json:"project_root,omitempty"`
 	Project     string   `json:"project,omitempty"`
 	Alias       string   `json:"alias,omitempty"`
@@ -32,6 +33,7 @@ type RelayUsage struct {
 }
 
 type Job struct {
+	Verification string           `json:"verification,omitempty"`
 	Stages       map[string]int64 `json:"stages_ms,omitempty"`
 	AcceptedAt   time.Time        `json:"accepted_at,omitzero"`
 
@@ -60,7 +62,6 @@ type Job struct {
 }
 
 type Choice struct {
-
 	Project string `json:"project,omitempty"`
 	Mode    string `json:"mode,omitempty"`
 

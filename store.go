@@ -533,6 +533,9 @@ func storeAccept(home, id string) error {
 		return err
 	}
 	if ok {
+		if !releaseOK(sum.Job) {
+			return errors.New("offline verification required")
+		}
 		if sum.State != queueStateSucceeded {
 			return fmt.Errorf("cannot accept job %s in state %s", id, sum.State)
 		}
@@ -922,6 +925,7 @@ func storeQueueLoadJobWithArtifact(home string, summary Job) (Job, error) {
 	if art.State != summary.State {
 		return Job{}, fmt.Errorf("artifact %s state mismatch: got %s want %s", summary.ID, art.State, summary.State)
 	}
+	art.Verification = summary.Verification
 	art.AcceptedAt = summary.AcceptedAt
 	return art, nil
 }
