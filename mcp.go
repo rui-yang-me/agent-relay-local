@@ -408,6 +408,8 @@ func mcpHandleToolsCall(id json.RawMessage, rawParams json.RawMessage, hasParams
 	}
 
 	switch name {
+	case "relay_control":
+		return mcpControl(id, args)
 	case "relay_policy":
 		return mcpPolicy(id, args)
 	case "relay_submit":
@@ -484,7 +486,7 @@ func mcpCallSubmit(id json.RawMessage, args map[string]json.RawMessage) *mcpResp
 	if rawKind, ok := args["kind"]; ok {
 		kind, err := mcpDecodeString(rawKind)
 		if err != nil || !validKind(kind) {
-			return mcpRPCErrorResponse(id, mcpErrInvalidParams, "argument \"kind\" must be auto, light, standard, design or complex")
+			return mcpRPCErrorResponse(id, mcpErrInvalidParams, "argument \"kind\" must be auto, light, standard, multi, design or complex")
 		}
 		req.Kind = kind
 	}
@@ -655,7 +657,7 @@ func mcpToolDefinitions() []mcpTool {
 					"kind": {
 						Type:        "string",
 						Description: "Job complexity. Defaults to auto based on task description.",
-						Enum:        []string{"auto", "light", "standard", "design", "complex"},
+						Enum:        []string{"auto", "light", "standard", "multi", "design", "complex"},
 					},
 					"model": {
 						Type:        "string",
@@ -685,6 +687,8 @@ func mcpToolDefinitions() []mcpTool {
 			InputSchema: idSchema,
 		},
 		{
+			Name: "relay_control", Description: "Send a keyed follow-up, inspect receipts, clear pending messages, pause after current turn, resume or cancel. Explicit steer stops the current ACP turn; no silent queue fallback.", InputSchema: controlSchema(),
+		}, {
 			Name:        "relay_cancel",
 			Description: "Request cancellation of a relay job by ID.",
 			InputSchema: idSchema,

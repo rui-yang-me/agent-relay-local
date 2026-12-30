@@ -163,15 +163,13 @@ func Cancel(id string) (Job, error) {
 			job := &(*jobs)[i]
 			switch job.State {
 			case queueStateQueued:
-				job.State = queueStateCanceled
-				job.Cancel = true
-				job.Message = "canceled"
+				requestCancel(job)
 				job.Updated = now
 				queuePropagateBlocked(*jobs, now)
 				out = queueCloneJob(*job)
 				return true, nil
 			case queueStateRunning:
-				job.Cancel = true
+				requestCancel(job)
 				job.Updated = now
 				out = queueCloneJob(*job)
 				return true, nil
@@ -208,6 +206,11 @@ func Retry(id string) (Job, error) {
 			return false, fmt.Errorf("job %s not found", id)
 		}
 		orig := (*jobs)[idx]
+		for _, m := range orig.Mail.Messages {
+			if m.Mode == "steer" {
+				return false, errors.New("submit a fresh task with corrected instructions")
+			}
+		}
 		if orig.Request.Continue != "" {
 			return false, errors.New("continue explicitly from latest ACP job instead of retrying a follow-up")
 		}
@@ -307,6 +310,7 @@ func Worker() error {
 	sched := scheduler{events: make(chan observation, queueMaxConcurrency*4)}
 	sched.restore(home)
 	active := make(map[string]context.CancelFunc)
+	sched.active = active
 	doneCh := make(chan string, queueMaxConcurrency)
 	ticker := time.NewTicker(queuePollInterval)
 	defer ticker.Stop()
@@ -347,12 +351,13 @@ func Worker() error {
 					if !ok {
 						jobs[i].State = queueStateInterrupted
 						jobs[i].Message = "worker failed to save job result"
+						jobs[i].abandon()
 						jobs[i].Updated = now
 						changed = true
 						continue
 					}
 
-					if jobs[i].Cancel {
+					if jobs[i].Cancel || jobs[i].Mail.Steering {
 						cancelFn()
 					}
 				}
@@ -378,6 +383,10 @@ func Worker() error {
 				if i < 0 {
 					break
 				}
+				if jobs[i].Stages == nil {
+					jobs[i].Stages = waitSplit(jobs[i], jobs, byID, now)
+				}
+				sched.beginGate(jobs[i], now)
 				jobs[i].State = queueStateRunning
 				jobs[i].Phase, jobs[i].PhaseAt = "models", now
 				jobs[i].Updated = now
@@ -385,7 +394,7 @@ func Worker() error {
 				changed = true
 				toStart = append(toStart, queueDispatch{
 					id:  jobs[i].ID,
-					req: queueCloneRequest(jobs[i].Request),
+					req: queueCloneRequest(dispatchRequest(jobs[i])),
 				})
 			}
 
@@ -396,7 +405,7 @@ func Worker() error {
 				}
 			}
 
-			if len(active) > 0 || len(toStart) > 0 || (policyErr == nil && queueHasQueued(jobs) && book.hasExpiry(now)) {
+			if len(active) > 0 || len(toStart) > 0 || (policyErr == nil && queueHasQueued(jobs) && (book.hasExpiry(now) || sched.cooling(now))) {
 				idleSince = time.Time{}
 				return nil
 			}
@@ -506,6 +515,7 @@ func queueWithState(strictWake bool, all bool, ids []string, fn func(home string
 }
 
 func queueRunJob(ctx context.Context, home, id string, req Request, doneCh chan<- string) {
+	var delay time.Duration
 	defer func() {
 		doneCh <- id
 	}()
@@ -521,6 +531,7 @@ func queueRunJob(ctx context.Context, home, id string, req Request, doneCh chan<
 		fallback       bool
 		acpj           acpJob
 		executionMS    int64
+		clock          stageClock
 	)
 
 	func() {
@@ -532,13 +543,17 @@ func queueRunJob(ctx context.Context, home, id string, req Request, doneCh chan<
 			}
 		}()
 		defer func() {
-			if !req.Demo && ctx.Err() == nil && finalState != queueStateQueued {
-				sendObservation(ctx, observation{success: finalState == queueStateSucceeded, limited: failure == "rate_limited", latency: time.Duration(executionMS) * time.Millisecond, group: groupFor(req)})
+			if !req.Demo && (ctx.Err() != nil || finalState == queueStateQueued) {
+				sendObservation(ctx, observation{id: id, channel: req.Transport, aborted: true})
+			} else if !req.Demo {
+				sendObservation(ctx, observation{id: id, channel: req.Transport, wait: delay, code: failure, success: finalState == queueStateSucceeded, limited: failure == "rate_limited", latency: time.Duration(executionMS) * time.Millisecond, group: groupFor(req)})
 			}
 		}()
 		stage = "models"
+		clock.enter(stage, time.Now())
 		choice, err := selectWithProgress(ctx, queueCloneRequest(req), func(next string) error {
 			stage = next
+			clock.enter(stage, time.Now())
 			if err := markPhase(home, id, next); err != nil {
 				return errors.New("failed to save phase")
 			}
@@ -548,6 +563,10 @@ func queueRunJob(ctx context.Context, home, id string, req Request, doneCh chan<
 			finalState = queueStateBlocked
 			finalModel = choice.Model
 			failure = diagnoseError(err)
+			var rl *retryDelay
+			if errors.As(err, &rl) {
+				delay = rl.d
+			}
 			finalMsg = err.Error()
 			return
 		}
@@ -584,7 +603,7 @@ func queueRunJob(ctx context.Context, home, id string, req Request, doneCh chan<
 				if !req.Demo {
 					executing := 0
 					for _, other := range jobs {
-						if other.ID != id && other.State == queueStateRunning && other.Model != "" && !other.Request.Demo {
+						if other.ID != id && other.State == queueStateRunning && other.Model != "" && other.Phase != "models" && other.Phase != "quota" && !other.Request.Demo {
 							executing++
 						}
 					}
@@ -592,13 +611,41 @@ func queueRunJob(ctx context.Context, home, id string, req Request, doneCh chan<
 						jobs[i].State = queueStateQueued
 						jobs[i].Phase = ""
 						jobs[i].PhaseAt = time.Time{}
+						addTimes(&jobs[i], clock.finish(time.Now()))
 						jobs[i].Updated = now
 						finalState = queueStateQueued
 						canceled = true
 						return queueWriteJobs(home, jobs)
 					}
 				}
-				if req.Continue != "" {
+				if jobs[i].NextTurn && pending(jobs[i]) == 0 {
+					if jobs[i].Output != "" {
+						jobs[i].State = queueStateSucceeded
+						jobs[i].Message = ""
+					} else {
+						jobs[i].State = queueStateCanceled
+						requestCancel(&jobs[i])
+					}
+					jobs[i].Updated = now
+					canceled = true
+					return queueWriteJobs(home, jobs)
+				}
+				if jobs[i].NextTurn && jobs[i].Mail.Paused {
+					jobs[i].State = queueStateQueued
+					jobs[i].Phase = "queued"
+					finalState = queueStateQueued
+					return queueWriteJobs(home, jobs)
+				}
+				if jobs[i].NextTurn {
+					m := jobs[i].Mail.Take()
+					if m == nil || jobs[i].Session == "" {
+						return errContinuation
+					}
+					jobs[i].Output = ""
+					req.Prompt = m.Text
+					req.Transport = "acp"
+					acpj.resume = jobs[i].Session
+				} else if req.Continue != "" {
 					prev, ok, e := storeQueueReadSummaryIfExists(home, req.Continue)
 					if e != nil || !ok || prev.Job.Session == "" || !sameProject(prev.Job.Request, req) || prev.Job.Request.Workspace != req.Workspace || req.Transport != "acp" {
 						return errContinuation
@@ -629,11 +676,13 @@ func queueRunJob(ctx context.Context, home, id string, req Request, doneCh chan<
 			return
 		}
 		stage = "executing"
+		clock.enter(stage, time.Now())
 		acpj.checkpoint = func(sid string) error { return saveACPSession(home, id, sid) }
 		execCtx := context.WithValue(withRelayUsage(ctx, &finalUsage), acpJobKey{}, &acpj)
 		execStart := time.Now()
 		out, transport, fellBack, err := executeRouted(execCtx, queueCloneRequest(req), choice, func(next string) error {
 			stage = next
+			clock.enter(stage, time.Now())
 			return markPhase(home, id, next)
 		})
 		executionMS = time.Since(execStart).Milliseconds()
@@ -642,6 +691,10 @@ func queueRunJob(ctx context.Context, home, id string, req Request, doneCh chan<
 			finalState = queueStateFailed
 			finalModel = model
 			failure = diagnoseError(err)
+			var rl *retryDelay
+			if errors.As(err, &rl) {
+				delay = rl.d
+			}
 			if errors.Is(err, errACPInterrupted) {
 				finalState = queueStateInterrupted
 			}
@@ -649,6 +702,7 @@ func queueRunJob(ctx context.Context, home, id string, req Request, doneCh chan<
 			return
 		}
 		stage = "validating"
+		clock.enter(stage, time.Now())
 		if err := checkDelivery(req, out); err != nil {
 			finalState = queueStateFailed
 			failure = "invalid_delivery"
@@ -677,8 +731,9 @@ func queueRunJob(ctx context.Context, home, id string, req Request, doneCh chan<
 			found = true
 			jobs[i].UsedTransport, jobs[i].Fallback = used, fallback
 			jobs[i].Recovered = acpj.recovered
-			jobs[i].ExecutionMS = executionMS
-			if jobs[i].Cancel || ctx.Err() == context.Canceled {
+			jobs[i].ExecutionMS += executionMS
+			addTimes(&jobs[i], clock.finish(time.Now()))
+			if jobs[i].Cancel || (ctx.Err() == context.Canceled && !jobs[i].Mail.Steering) {
 				jobs[i].State = queueStateCanceled
 				jobs[i].Cancel = true
 				jobs[i].Message = "canceled"
@@ -692,8 +747,14 @@ func queueRunJob(ctx context.Context, home, id string, req Request, doneCh chan<
 				}
 				jobs[i].Output = finalOut
 			}
+			completeTurn(&jobs[i], acpj.stopped)
 			if finalUsage != nil {
 				u := *finalUsage
+				if prev := jobs[i].Usage; prev != nil {
+					u.Input += prev.Input
+					u.Output += prev.Output
+					u.Total += prev.Total
+				}
 				jobs[i].Usage = &u
 			}
 			jobs[i].Updated = now
@@ -832,6 +893,7 @@ func queueCloneRequest(r Request) Request {
 }
 
 func queueCloneJob(j Job) Job {
+	j.Mail.Messages = append([]Letter(nil), j.Mail.Messages...)
 	j.Request = queueCloneRequest(j.Request)
 	if j.Usage != nil {
 		u := *j.Usage
@@ -949,6 +1011,7 @@ func queueMarkInterrupted(jobs []Job, now time.Time) bool {
 		if jobs[i].State == queueStateRunning {
 			jobs[i].State = queueStateInterrupted
 			jobs[i].Message = "worker exited unexpectedly"
+			jobs[i].abandon()
 			jobs[i].Updated = now
 			changed = true
 		}
@@ -972,6 +1035,7 @@ func queuePropagateBlocked(jobs []Job, now time.Time) bool {
 				idx, ok := byID[depID]
 				if !ok {
 					jobs[i].State = queueStateBlocked
+					jobs[i].abandon()
 					jobs[i].Message = fmt.Sprintf("dependency %s missing", depID)
 					jobs[i].Updated = now
 					step = true
@@ -981,6 +1045,7 @@ func queuePropagateBlocked(jobs []Job, now time.Time) bool {
 				st := jobs[idx].State
 				if st == queueStateFailed || st == queueStateBlocked || st == queueStateInterrupted || st == queueStateCanceled {
 					jobs[i].State = queueStateBlocked
+					jobs[i].abandon()
 					jobs[i].Message = fmt.Sprintf("dependency %s %s", depID, st)
 					jobs[i].Updated = now
 					step = true

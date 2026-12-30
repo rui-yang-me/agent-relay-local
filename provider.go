@@ -119,13 +119,19 @@ func selectWithProgress(ctx context.Context, r Request, phase func(string) error
 		return Choice{}, errors.New("invalid request kind")
 	}
 	reqModel := strings.TrimSpace(r.Model)
-	if reqModel != "" && !providerIsSupportedGemini(reqModel) {
-		return Choice{}, errors.New("requested model must be a Gemini Hydrogen, Neon or Carbon model")
+	if reqModel != "" && (strings.HasPrefix(reqModel, "-") || strings.ContainsAny(reqModel, " \t\r\n")) {
+		return Choice{}, errors.New("invalid model")
 	}
 
 	modelsOut, err := providerRunQuery(ctx, "models")
 	if err != nil {
 		return Choice{}, err
+	}
+	discovered := providerParseModels(modelsOut)
+	if reqModel != "" {
+		if _, ok := discovered[reqModel]; !ok {
+			return Choice{}, errors.New("requested model not found")
+		}
 	}
 	if phase != nil {
 		if err := phase("quota"); err != nil {
@@ -136,11 +142,11 @@ func selectWithProgress(ctx context.Context, r Request, phase func(string) error
 	if err != nil {
 		return Choice{}, err
 	}
-	rem, reset, err := providerParseUsage(usageOut)
+	rem, reset, err := providerUsageFor(usageOut, reqModel)
 	if err != nil {
 		return Choice{}, err
 	}
-	model, err := providerSelectModel(providerParseModels(modelsOut), kind, reqModel, rem, smallCheck(r))
+	model, err := providerSelectModel(discovered, kind, reqModel, rem, smallCheck(r))
 	if err != nil {
 		return Choice{}, err
 	}
@@ -256,28 +262,15 @@ func providerParseModels(out []byte) map[string]struct{} {
 	return models
 }
 
-func providerIsSupportedGemini(id string) bool {
-	if id == "" || strings.HasPrefix(id, "-") || strings.ContainsAny(id, " \t\r\n") {
-		return false
-	}
-	parts := strings.Split(strings.ToLower(id), "-")
-	if len(parts) < 2 || parts[0] != "gemini" {
-		return false
-	}
-	for _, part := range parts[1:] {
-		if part == "neon" || part == "carbon" || part == "hydrogen" {
-			return true
-		}
-	}
-	return false
-}
-
 func providerSelectModel(discovered map[string]struct{}, kind, reqModel string, remaining float64, shortCheck bool) (string, error) {
 	if reqModel != "" {
 		if _, ok := discovered[reqModel]; !ok {
 			return "", errors.New("requested model not found")
 		}
 		return reqModel, nil
+	}
+	if selected, _ := directRoute(discovered, kind, "", "", remaining); selected != "" {
+		return selected, nil
 	}
 	family := "gemini-4-neon-"
 	if kind == "complex" || kind == "design" {
@@ -288,13 +281,16 @@ func providerSelectModel(discovered map[string]struct{}, kind, reqModel string, 
 		candidates[0], candidates[1] = candidates[1], candidates[0]
 	}
 	// Do not cross the scheduler's Carbon reservation boundary.
-	if kind == "light" || kind == "standard" {
+	if kind == "light" || kind == "standard" || kind == "multi" {
 		const hydrogen = "gemini-4-hydrogen-high"
 		if kind == "standard" && shortCheck && remaining > conserveAt {
 			candidates = append([]string{hydrogen}, candidates...)
 		} else {
 			candidates = append(candidates, hydrogen)
 		}
+	}
+	if kind == "standard" || kind == "light" || kind == "multi" {
+		candidates = append(candidates, "gemini-helium-medium", "gemini-helium-high")
 	}
 	for _, id := range candidates {
 		if _, ok := discovered[id]; ok {
@@ -304,7 +300,7 @@ func providerSelectModel(discovered map[string]struct{}, kind, reqModel string, 
 	return "", errors.New("no eligible gemini model available")
 }
 
-func providerParseUsage(out []byte) (float64, string, error) {
+func providerUsageFor(out []byte, model string) (float64, string, error) {
 	var u agyUsageResponse
 	if err := json.Unmarshal(out, &u); err != nil {
 		return 0, "", errors.New("invalid usage json")
@@ -315,14 +311,22 @@ func providerParseUsage(out []byte) (float64, string, error) {
 
 	groupIdx := -1
 	for i, g := range u.Command.Data.Groups {
-		if g.Name == "Gemini Models" {
+		match := g.Name == "Gemini Models"
+		if model != "" && !strings.HasPrefix(model, "gemini-") {
+			name := strings.ToLower(g.Name)
+			match = name == "claude and gpt models" && (strings.HasPrefix(model, "claude-") || strings.HasPrefix(model, "gpt-")) || name == strings.SplitN(model, "-", 2)[0]+" models"
+		}
+		if match {
 			if groupIdx >= 0 {
-				return 0, "", errors.New("duplicate Gemini Models usage group")
+				return 0, "", errors.New("duplicate model usage group")
 			}
 			groupIdx = i
 		}
 	}
 	if groupIdx < 0 {
+		if model != "" && !strings.HasPrefix(model, "gemini-") {
+			return 0, "", errors.New("missing requested model usage group")
+		}
 		return 0, "", errors.New("missing Gemini Models usage group")
 	}
 
@@ -368,7 +372,7 @@ func providerParseUsage(out []byte) (float64, string, error) {
 		chosen = fiveH
 	}
 	if chosen.rem <= 0.10 {
-		return 0, "", errors.New("gemini quota at or below 10% threshold")
+		return 0, "", errors.New("model quota at or below 10% threshold")
 	}
 	return chosen.rem, chosen.reset, nil
 }
@@ -468,8 +472,10 @@ func providerAllowedFinishReason(reason string) bool {
 }
 
 func providerRunQuery(ctx context.Context, args ...string) ([]byte, error) {
-	return retryQuery(ctx, providerQueryTimeout, providerQueryRetryDelay, func(attempt context.Context) ([]byte, error) {
-		return providerRunAgy(attempt, os.TempDir(), providerMaxQueryOutput, args...)
+	return shareQuery(ctx, strings.Join(args, "\x00"), func(ctx context.Context) ([]byte, error) {
+		return retryQuery(ctx, providerQueryTimeout, providerQueryRetryDelay, func(attempt context.Context) ([]byte, error) {
+			return providerRunAgy(attempt, os.TempDir(), providerMaxQueryOutput, args...)
+		})
 	})
 }
 

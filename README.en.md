@@ -66,12 +66,14 @@ The default `-kind auto` classifies the prompt using English and Chinese keyword
 
 | Kind | Default preference with more than 25% remaining |
 | --- | --- |
-| `light` | Neon Medium for summaries and document checks |
-| `standard` | Neon High for general implementation and tests |
+| `light` | Helium Medium for small fixes, test additions and summaries |
+| `standard` | Helium High for single-module work |
+| `multi` | Neon High for cross-module implementation |
+| `multi` | Neon High for cross-module implementation |
 | `complex` | Carbon Medium for concurrency, state machines, and root cause analysis |
 | `design` | Carbon High for architecture and trade-offs |
 
-A standard task prefers **Hydrogen High** for short structured checks. The prompt must be at most 1,024 bytes, with no continuation or target reservations. Use JSON format or a recognized text prefix such as `Review ` or `Only return a JSON `. Hydrogen High can also serve as a fallback when Neon is unavailable for light or standard tasks.
+Standard tasks fall back to Neon Medium. Explicit model selection is subject to live availability and quota checks.
 
 Relay uses the lower of the five-hour and weekly Gemini balances. At 25% or less, automatic routing prefers Medium. If the balance is unknown or at most 10%, Relay blocks inference. An explicit model must be available and still passes the quota check. Preview it with `./relay plan -model gemini-4-hydrogen-high "Review this sample"`. See [local benchmark results (Chinese)](MODEL_BENCH.md) for the measurements behind the short-task rule.
 
@@ -94,7 +96,7 @@ Relay starts with four slots, can grow to eight, and normally allows at most two
 
 Policies default to the current project and expire after two hours unless you set a TTL or use `-persist`. Use `-global` for shared settings. Modes are `auto`, `performance`, `economy`, and `background`. They affect scheduling, not model selection. Prefer explicit flags in English. The `policy intent` parser recognizes selected Chinese phrases.
 
-Use `-after "$id"` for a same-project dependency. It waits for success without forwarding the previous response. Use `-transport acp -continue "$id"` to continue a successful or interrupted ACP session in the same workspace. Keep the same data permissions because earlier attachments may remain in the session.
+Use `-after "$id"` for a same-project dependency. It waits for success without forwarding the previous response. Use `-transport acp -continue "$id"` to continue a successful or interrupted ACP session in the same workspace. A running ACP job with an established session accepts one queued follow-up. It inherits the active model by default and runs only after success. It cannot interrupt a turn. Explicit -model requires an exact agy models ID and a matching quota group. Keep the same data permissions because earlier attachments may remain in the session.
 
 ## Transport and recovery
 
@@ -130,3 +132,26 @@ Drain the queue and stop older workers before upgrading. Restart long-running MC
 ## License
 
 [MIT](LICENSE)
+
+## Candidate task controls
+
+Use a separate `RELAY_HOME` for the candidate. Do not mix worker versions. Start with an explicit ACP job. For MCP, use `relay_control` with the same field names, an `action` verb and a `text` body.
+
+```bash
+./relay send -id "$id" -key a -mode queue 'Check reconnects'
+./relay send -id "$id" -key b -replace a 'Only check authentication on reconnect'
+./relay messages -id "$id"
+./relay pause -batch verify
+./relay resume -project here -batch verify
+./relay clear -id "$id"
+./relay send -id "$id" -key fix -mode steer 'Stop the old approach and review only'
+./relay cancel -id "$id"
+```
+
+The caller chooses intent without a classifier. Ordinary additions use auto or queue, in order. Reuse a key only for an identical retry. Replace only a pending key. Do not mix pending mail and legacy continuation. CLI-backed jobs cannot receive mail. Use cancel for withdrawal of permission. For an urgent correction explicitly request steer and report rejection, never silently queue it. Steer requires an active ACP prompt with no other pending mail. It waits for the original cancelled response and process cleanup before loading the session. Unknown outcomes require human review before resubmission. Retry cannot replay a steered job.
+
+Pause drains the current turn. Resume releases queued work. Clear drops unsent messages. Batch selection defaults to the current project. Select a project with here or its submission alias. Group controls apply to current active jobs only. Receipts hide bodies and report pending, sending, delivered (validated response), stopped, superseded, canceled or unknown. Result returns only the last successful turn. Limits per job are 64 pending, 256 historical messages, 32 KiB each and 256 KiB total.
+
+### Candidate diagnostics
+
+The worker uses RELAY_MODEL_POLICY for live routing. Legacy shadow settings are ignored. stages_ms omits unknown times. accepted_at requires explicit acceptance. Coalescing is limited to concurrent preflights in one worker. Per-channel upstream failures can open a 60-second circuit with a single recovery probe. Isolated and repo plans allow at most two implementation rounds, then require human review.

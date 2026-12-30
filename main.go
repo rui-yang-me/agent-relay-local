@@ -209,6 +209,10 @@ func runCLI(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 
 	var err error
 	switch cmd {
+	case "repo":
+		err = cliRepo(rest, stdout)
+	case "isolate":
+		err = cliIsolate(rest, stdout)
 	case "help", "-h", "--help", "-help":
 		cliWriteUsage(stdout)
 		return 0
@@ -222,8 +226,14 @@ func runCLI(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		err = cliCmdList(rest, stdout)
 	case "result":
 		err = cliCmdResult(rest, stdout)
+	case "send", "pause", "resume", "messages", "clear":
+		err = controlCLI(args, stdout)
 	case "cancel":
-		err = cliCmdCancel(rest, stdout)
+		if len(rest) > 0 && strings.HasPrefix(rest[0], "-") {
+			err = controlCLI(args, stdout)
+		} else {
+			err = cliCmdCancel(rest, stdout)
+		}
 	case "retry":
 		err = cliCmdRetry(rest, stdout)
 	case "accept":
@@ -258,10 +268,14 @@ func runCLI(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 }
 
 func cliWriteUsage(w io.Writer) {
+	fmt.Fprintln(w, "  relay send -id ID -key KEY [-mode auto|queue|steer] [-replace KEY] TEXT")
+	fmt.Fprintln(w, "  relay pause|resume|cancel|messages|clear -id ID | -project here|ALIAS [-batch NAME] | -batch NAME")
 	const usage = `Usage:
   relay help
-  relay submit [-demo] [-transport cli|acp|auto] [-continue jobID] [-format text|json|go|edits] [-kind auto|light|standard|design|complex] [-model id] [-workspace dir] [-after id,id] [-file path]... [prompt]
-  relay plan [-demo] [-transport cli|acp|auto] [-continue jobID] [-format text|json|go|edits] [-kind auto|light|standard|design|complex] [-model id] [-workspace dir] [-after id,id] [-file path]... [prompt]
+  relay repo plan.json
+  relay isolate -image sha256:... -file go.mod -file path.go -target path.go [-red path_test.go] [-rounds 2] task
+  relay submit [-demo] [-transport cli|acp|auto] [-continue jobID] [-format text|json|go|edits] [-kind auto|light|standard|multi|design|complex] [-model id] [-workspace dir] [-after id,id] [-file path]... [prompt]
+  relay plan [-demo] [-transport cli|acp|auto] [-continue jobID] [-format text|json|go|edits] [-kind auto|light|standard|multi|design|complex] [-model id] [-workspace dir] [-after id,id] [-file path]... [prompt]
   relay status <id>
   relay list [-here | -project alias]
   relay result <id>
@@ -481,7 +495,7 @@ func cliParseRequestArgs(cmd string, args []string, stdin io.Reader, requireProm
 	fs.StringVar(&parent, "continue", "", "continue an ACP job in this workspace")
 	fs.StringVar(&transport, "transport", defaultTransport, "execution transport: cli, acp or auto")
 	fs.StringVar(&format, "format", "text", "required delivery format: text, json, go or edits")
-	fs.StringVar(&kind, "kind", "auto", "task kind: auto, light, standard, design or complex")
+	fs.StringVar(&kind, "kind", "auto", "task kind: auto, light, standard, multi, design or complex")
 	fs.StringVar(&model, "model", "", "preferred model id")
 	fs.StringVar(&workspace, "workspace", "", "workspace directory")
 	fs.Var(&after, "after", "comma-separated dependency job IDs")
@@ -510,7 +524,7 @@ func cliParseRequestArgs(cmd string, args []string, stdin io.Reader, requireProm
 		return Request{}, errors.New("invalid -format: expected text, json, go or edits")
 	}
 	if !validKind(kind) {
-		return Request{}, fmt.Errorf("invalid -kind %q: must be auto, light, standard, design or complex", kind)
+		return Request{}, fmt.Errorf("invalid -kind %q: must be auto, light, standard, multi, design or complex", kind)
 	}
 
 	wsAbs, err := cliResolveWorkspace(workspace)

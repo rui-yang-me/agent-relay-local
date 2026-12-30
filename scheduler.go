@@ -5,18 +5,25 @@ import (
 	"encoding/json"
 	"errors"
 	"path/filepath"
+	"runtime"
+	"strconv"
 	"strings"
 	"time"
 )
 
 type schedulerKey struct{}
 type observation struct {
-	quota            float64
-	success, limited bool
-	latency          time.Duration
-	group            string
+	wait              time.Duration
+	id, channel, code string
+	aborted           bool
+	quota             float64
+	success, limited  bool
+	latency           time.Duration
+	group             string
 }
 type scheduler struct {
+	gates     map[string]*outageGate
+	active    map[string]context.CancelFunc // A returning worker still owns its slot until doneCh.
 	window    adaptiveWindow
 	groups    map[string]*adaptiveWindow
 	fair      fairPicker
@@ -24,6 +31,8 @@ type scheduler struct {
 	remaining float64
 	sampled   time.Time
 	pressure  bool
+	memory    memoryWindow
+	memoryCap int
 	checkAt   time.Time
 }
 
@@ -91,6 +100,23 @@ func (s *scheduler) observe(now time.Time, e observation, backlog bool) {
 		}
 		return
 	}
+	if e.id != "" {
+		code := e.code
+		if e.aborted {
+			code = "canceled"
+		}
+		gate := s.gate(e.channel)
+		gate.finish(e.id, code, now)
+		if e.limited && e.wait > 0 && gate.until.Before(now.Add(e.wait)) {
+			gate.open = true
+			gate.until = now.Add(e.wait)
+			gate.probing = false
+			gate.probe = ""
+		}
+	}
+	if e.aborted {
+		return
+	}
 	s.window.observe(now, e.success, e.limited, backlog, e.latency)
 	s.group(e.group).observe(now, e.success, e.limited, backlog, e.latency)
 	if i := strings.LastIndexByte(e.group, '/'); i >= 0 && i < len(e.group)-1 {
@@ -110,7 +136,7 @@ func (s *scheduler) next(jobs []Job, byID map[string]int, b policyBook, now time
 		if j.State != queueStateRunning {
 			continue
 		}
-		r := j.Request
+		r := dispatchRequest(j)
 		running = append(running, r)
 		if !r.Demo && (j.Phase == "models" || j.Phase == "quota") {
 			probing = true
@@ -126,10 +152,13 @@ func (s *scheduler) next(jobs []Job, byID map[string]int, b policyBook, now time
 	idx := map[string]int{}
 	// Each project is considered once, irrespective of its number of batches.
 	for i, j := range jobs {
-		if j.State != queueStateQueued || j.Cancel || !queueDepsSucceeded(jobs, byID, j.Request.Depends) {
+		if j.State != queueStateQueued || s.active[j.ID] != nil || j.Mail.Paused || j.Cancel || !queueDepsSucceeded(jobs, byID, j.Request.Depends) {
 			continue
 		}
-		r := j.Request
+		r := dispatchRequest(j)
+		if !r.Demo && !s.gate(r.Transport).allow(now) {
+			continue
+		}
 		k := projectOf(r)
 		l := b.get(k, now)
 		if l.Paused {
@@ -155,6 +184,18 @@ func (s *scheduler) next(jobs []Job, byID map[string]int, b policyBook, now time
 		cap := s.window.capacity(now, globalMode, rem, s.pressure)
 		if global.Mode == "" && m == "performance" && !s.window.degrade && !s.pressure {
 			cap = max(cap, min(6, quotaCap(rem)))
+		}
+		if (m == "" || m == "auto") && global.Mode == "" && !s.window.degrade && !s.pressure && len(running) >= cap {
+			for _, a := range running {
+				if projectOf(a) != k && modeFor(a, b.get(projectOf(a), now)) == "performance" {
+					cap = agedCapacity(j, now, len(running), cap, true, rem)
+					break
+				}
+			}
+		}
+		// Apply host pressure after performance boosts, across all projects.
+		if s.memoryCap > 0 {
+			cap = min(cap, s.memoryCap)
 		}
 		if len(running) >= min(cap, positive(global.Max, 8)) || counts[k] >= positive(l.Max, 8) {
 			continue
@@ -239,7 +280,17 @@ func (s *scheduler) sample() {
 	if time.Now().Before(s.checkAt) {
 		return
 	}
-	s.pressure = memoryPressure()
+	if runtime.GOOS == "darwin" {
+		raw, err := readDarwinPressure()
+		level, parseErr := strconv.Atoi(strings.TrimSpace(raw))
+		outs, ok := readSwapOut()
+		s.memoryCap = s.memory.sample(time.Now(), level, outs, ok && err == nil && parseErr == nil)
+		if level == 4 {
+			s.memoryCap = 1
+		}
+	} else {
+		s.pressure = memoryPressure()
+	}
 	s.checkAt = time.Now().Add(15 * time.Second)
 }
 func sendObservation(ctx context.Context, e observation) {

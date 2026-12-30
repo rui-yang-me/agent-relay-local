@@ -94,7 +94,7 @@ export RELAY_HOME="$HOME/.agent-relay-local-acp"
 ./relay compare "$cli_id" "$acp_id"
 ```
 
-- CLI 的 `-continue` 和 MCP 的 `continue` 都填同一工作区上一轮的 Relay 任务 ID，要求显式选择 `acp`。只允许成功或中断的任务，同一轮不能并发续接。新任务重新核对模型和额度。普通 `-after` 只控制顺序。会话可能包含历史附件和提示，只在相同授权范围内使用。验收清理本地输入不会清理服务端历史。
+- CLI 的 `-continue` 和 MCP 的 `continue` 都填同一工作区上一轮的 Relay 任务 ID，要求显式选择 `acp`。已建立 ACP 会话的运行中任务也可追加一轮，默认沿用当前模型，当前轮成功后才发送。不会实时打断当前轮。当前轮失败、取消或中断时追加任务会被阻塞。成功或中断后仍可手动续接。同一轮不能并发续接。新任务重新核对模型和额度。显式 -model 使用 agy models 精确 ID，按对应额度组检查，自动选模范围不变。普通 `-after` 只控制顺序。会话可能包含历史附件和提示，只在相同授权范围内使用。验收清理本地输入不会清理服务端历史。
 - 握手期间遇到 EOF 最多重新连接一次。发出任务后断流时，队列尝试在新进程加载会话一次，不重发提示。看到 `session_reloaded=true` 表示会话可加载。缺少完整结束信号时仍标记 `interrupted`。确认后用该任务 ID 明确续接。原生会话或本地摘要已过期时，请重新建立任务。续接失败时不转 CLI，不会自动带着空上下文继续。
 - 等待响应时连续 10 分钟没有协议消息会显示 `acp_quiet`，收到消息自动退出。只在状态变化时记录，静默不等于任务卡死，不自动取消。此检测无法判断持续产生事件但无实际进展的任务。
 - `compare` 仅读取两个已成功且尚未 `accept` 的独立任务，要求同一工作区、模型、提示、格式，不含降级和续接。输出含排队的总耗时、可用时的通道执行耗时、用量及差额。未上报用量不按零计。正文只做逐字比较，空白差异也会影响 `identical_output`。比较命令本身不会再次调用模型。
@@ -141,7 +141,7 @@ MCP 提供七个工具。
 ## 真实调用、调度与配额规则
 
 - **前置条件**：真实执行路径需用户自行安装并登录 `agy`。ACP 探测（`acp-probe`）仅执行协议握手协商，不运行任务。
-- **自动选模与配额**　CLI 和 MCP 共用分级。默认摘要用 Neon Medium，常规开发用 Neon High，复杂实现用 Carbon Medium，架构设计用 Carbon High。标准任务中，短 JSON 判断和简短审查在额度充裕时优先 Hydrogen High。五小时和周余量取较低值，≤25% 优先 Medium，≤10% 或未知时阻断。指定模型不可用直接报错。详见 [候选版实测与回退顺序](MODEL_BENCH.md)。
+- **自动选模与配额**　CLI 与 MCP 直接选模。简单修复和补测试用 Helium Medium，单模块用 Helium High，跨模块用 Neon High，并发用 Carbon Medium，架构设计用 Carbon High。额度不超过 25% 优先中档，不超过 10% 停派。
 - **后台调度与进程回收**：独立后台 worker 执行，初始并发数为 4，同一 `workspace` 默认串行；单任务最长运行时间不限。通过 worker 存活管道与独立短命监护进程回收下游进程组，在正常取消或 worker 崩溃后清理下游进程；多进程同时断电场景依靠后续清理仅处理可确认归属且未上锁的临时文件。取消、失败或强制中断均不自动重放，强制中断不保证远端不计费。
 - **调度器写盘策略**　后台 worker 每 100ms 检查队列，不按轮询写心跳或日志，状态变化仍立即保存以保持崩溃恢复。状态文件采用紧凑 JSON，内容相同的 `active.json` 不重复替换。每个新归档终态通常仅写一条脱敏日志，累计新增量并入 `stats.json` 写入，`gc.json` 仅在实际清理时才更新。用户主动查询有可能触发过期清理、迁移或异常恢复。实际 SSD 写入量受文件系统和缓存策略影响，Antigravity 自身的写入另计。
 
@@ -156,3 +156,90 @@ MCP 提供七个工具。
 ## 许可证
 
 本项目采用 MIT 许可证，详见 [LICENSE](LICENSE)。
+
+### 本地候选功能：隔离执行 Go 任务
+
+在 Relay 源码目录构建。使用与 Docker 架构匹配的官方 Linux Go 压缩包和独立核对的 SHA256。只使用自己构建的镜像 ID。无需替换全局命令。
+
+```sh
+candidate=$(mktemp -d)
+go build -o "$candidate/relay" .
+image=$(sh scripts/build-isolated-image.sh "$archive" "$sha256")
+RELAY_TEST_IMAGE="$image" go test -count=1 -run TestOfflineIsolate .
+```
+
+切到目标 Go 模块根目录，按派工规则先核对额度、策略和在途任务。以下是光哨维护告警示例。
+
+```sh
+"$candidate/relay" isolate -image "$image" -rounds 2 \
+  -file go.mod -file 2-sentinel-os/osline/paths.go \
+  -file 3-platform/maintenance/paths.go -file 3-platform/maintenance/paths_test.go \
+  -red 3-platform/maintenance/paths_test.go -target 3-platform/maintenance/paths.go \
+  '修复重复路径导致单个零件被判为公共故障的问题。忽略空白节点，保留在线反证。'
+```
+
+- 仅列出可以交给模型的现有 Go 文件及 go.mod。选中的源码和部分测试输出会传给 Antigravity。禁止包含凭据、现场配置和敏感日志。
+- Relay 每轮检查派工规则，自动选模并经队列请求结构化补丁。可选的 -red 要求基线通过，只允许在已有测试末尾追加 Test 函数，必须复现失败。实现阶段测试文件冻结，最多尝试 1 到 2 轮。
+- 补丁合入私有临时副本。每次检查用全新断网、非 root、只读根目录的容器，源码通过标准输入传入，无宿主挂载。仅运行固定的 go test ./...，关闭 CGO，不下载依赖。模型没有主机命令权限。依赖须在所选快照或标准库内。
+- PASS 仅代表快照检查通过。按输出的 candidate 路径核对差异和 job 记录，检查测试是否有效，再决定是否采用。原文件有变化时停止验收。候选目录在成功或失败后都保留，评审完请删除。不会自动写回、提交或部署。
+
+### 本地候选版第二轮：repo
+
+`relay repo /绝对路径/plan.json` 在 Git 工作树根目录运行。先用 `CheckOnly: true` 复现基线。改为 false 后会向 Antigravity 发送授权的文件、任务描述和对应的失败摘要。计划须由操作者编写和审阅，不能直接运行外部提供的计划。不要在含有凭据或现场资料的项目上使用。
+
+```json
+{
+  "Image": "sha256:用本地构建得到的64位十六进制镜像ID替换",
+  "CheckOnly": true,
+  "Package": "./2-sentinel-os/internal/sos",
+  "ExtraTests": ["TestCapBoot", "TestSettings"],
+  "JS": ["sim-workbench/field-timeline.js"],
+  "Rounds": 2,
+  "Jobs": [
+    {"Name":"lidar","Files":["2-sentinel-os/internal/sos/capability.go"],
+     "Targets":["2-sentinel-os/internal/sos/capability.go"],
+     "Tests":["TestLidarNet"], "Task":"核对并修复雷达能力状态判断"},
+    {"Name":"settings","Files":["2-sentinel-os/internal/sos/tickets.go"],
+     "Targets":["2-sentinel-os/internal/sos/tickets.go"],
+     "Tests":["TestRelaySettingsEvidence"], "Task":"拒绝混入未知模式的灯效列表"}
+  ]
+}
+```
+
+以上示例要求已跟踪对应测试，包括额外的验收用例 TestRelaySettingsEvidence。使用自己的计划时按实际项目替换。仅检查前端可省略 Package 和 Jobs。CheckOnly 不派工。
+
+- 在本机用 `sh scripts/build-repo-image.sh Go压缩包 SHA256 Linux基础文件系统压缩包 SHA256 Node压缩包 SHA256` 构建。三个归档需来自可信渠道，使用 Docker 原生架构的 Linux Go、带 glibc 和 libstdc++ 的 Ubuntu Base、含 package/bin/node 的 node-linux 包。宿主须有可信 npm CLI 和 Go。镜像构建不访问网络，记录返回的镜像 ID。
+- 取 Git 已跟踪文件的工作区内容，包含未提交编辑，排除未跟踪文件、链接和敏感路径。只在临时目录生成候选。仅将 Files 中的文本作为模型上下文，不向模型共享整仓或本机缓存。此模式没有向项目写回的步骤。验收后自行清理临时目录。
+- GoCache 默认 ~/go/pkg/mod。按 go.sum 选择对应依赖，容器内使用本地 file 代理和只读模块模式。运行一个 Go 包的具名用例，包含其编译依赖。测试未执行、跳过或未通过不计为通过。CGO、联网拉取、私有凭据、需要宿主设备的用例不支持。
+- NpmCache 默认 ~/.npm。对根目录有 package-lock.json 的项目按 SHA512 提取缓存内容，断网执行 npm ci，禁止安装脚本。JS 列出的文件执行 node --check，后缀 .test.js 的文件还执行 node --test。不运行任意 shell、浏览器或构建脚本。离线缓存缺失时应先由操作者在可信环境准备依赖。
+- 同轮只允许独占修改文件，阶段内所有交付校验通过才整合。联合回归失败按测试名或编译错误定位，归属不明时停止；最多两轮。成功后需要独立评审。模型输出不获得主机命令权限。容器使用独立 tmpfs、非 root、只读根目录、禁网，不挂载宿主目录。
+
+## 本地候选版的任务控制
+
+用候选版启动新任务，指定独立的 `RELAY_HOME`，避免与旧版工作进程混读消息。以下命令假设 `id` 指向当前工程的活动 ACP 任务。
+
+```bash
+./relay send -id "$id" -key step2 -mode queue '再检查断网恢复'
+./relay send -id "$id" -key step3 -replace step2 '只检查断网后的重新认证'
+./relay messages -id "$id"
+./relay pause -batch verify
+./relay resume -project here -batch verify
+./relay clear -id "$id"
+./relay send -id "$id" -key correction -mode steer '停止原方向，改为只读分析'
+./relay cancel -id "$id"
+```
+
+- MCP 使用 `relay_control`，参数与 CLI 同名，动词放在 `action`，正文放在 `text`。原有 `relay_cancel`、`-continue` 仍可用。不要同时给同一任务派两种续接。
+- 主控依据用户明确意图选择动作。普通补充用 `auto` 或 `queue`，按序逐轮执行。每次使用稳定的唯一 key，同键同内容重试不重复投递。仅用 `replace` 显式覆盖待发项。任务未建立 ACP 会话时请用显式 ACP 任务排队。CLI 后端不支持追加。
+- 用户要求停止即取消。紧急改向显式用 `steer`，未获受理须报告，不能自动改成排队。涉及撤销授权时直接取消。Relay 不调用分类模型，也不会从正文猜测停机意图。
+- `pause` 允许当前轮结束，暂停后续派发。`resume` 恢复待发任务。`clear` 只清理未发送项，停止确认期间拒绝清空。批次默认限当前项目，项目选择用 here 或提交时的别名。批量操作只匹配现有活动任务，不限制以后提交。
+- `messages` 展示序号、键及状态，隐藏正文。`pending` 表示未发，`sending` 表示已预留本轮，`delivered` 表示回包通过校验。其余状态有 stopped、superseded、canceled 和 unknown。任务结果仅返回最后成功轮。每个任务最多 64 条待发、256 条历史，正文单条 32 KiB、合计 256 KiB。
+- `steer` 需要正在执行的 ACP 提示且没有其他待发项。只有收到原轮 cancelled 且进程回收后才加载原会话，发下一轮。无法确认时转 interrupted，先核对副作用，不自动重发。取消无法撤销已发生的行为。已纠偏任务要用修正后的要求新建，避免重放旧指令。
+
+### 候选版的选模与验收
+
+- 可选 RELAY_MODEL_POLICY 对新 worker 直接生效，例如 `{"version":1,"light":["gemini-helium-medium"],"standard":["gemini-helium-high","gemini-4-neon-medium"]}`。旧观察配置不生效。
+- stages_ms 分开记录首次依赖等待、派发等待及实际执行各阶段。跨进程使用墙钟，执行内用单调时钟并在任务收尾合并。字段缺失表示未知。ACP 首次可见文本后转 acp_streaming。accept 表示操作者采纳，accepted_at 单独记录，不能用进程成功率代替采纳率。
+- 同一 worker、同一登录上下文仅合并同时进行的相同预检，结束即失效。推理不合并。不同 CLI 进程、账号切换不共享结果。连续三项不同任务在 30 秒内同通道同类网络故障或限流会冷却 60 秒，再试一个新的合规任务。支持 ACP 错误 data.retry_after 整数秒。任务自身失败不重放，鉴权错误需处理登录。通道冷却为进程内状态，原有调度降载机制保留。
+- repo 和 isolated 只在原快照与既定范围内允许一次返工。evidence 记录离线测试、补丁生成及应用，最终仍待人工评审。风险关键词只辅助拦截，不能取代权限边界。
+- 普通任务等待超过 60 秒且其他项目已有性能任务时，可以竞争已有的性能并发额度。压力、全局上限、额度、项目限制和写冲突检查继续生效。详见 [试验记录](HELIUM-TRIAL.md)。

@@ -32,6 +32,12 @@ type RelayUsage struct {
 }
 
 type Job struct {
+	Stages       map[string]int64 `json:"stages_ms,omitempty"`
+	AcceptedAt   time.Time        `json:"accepted_at,omitzero"`
+
+	Mail     Mailbox `json:"mail,omitzero"`
+	NextTurn bool    `json:"next_turn,omitempty"`
+
 	ExecutionMS   int64       `json:"execution_ms,omitempty"`
 	Session       string      `json:"acp_session,omitempty"`
 	Recovered     bool        `json:"session_reloaded,omitempty"`
@@ -54,6 +60,7 @@ type Job struct {
 }
 
 type Choice struct {
+
 	Project string `json:"project,omitempty"`
 	Mode    string `json:"mode,omitempty"`
 

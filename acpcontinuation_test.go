@@ -108,3 +108,40 @@ func TestCompareJobs(t *testing.T) {
 		t.Fatal("compared fallback")
 	}
 }
+
+func TestRunningFollowup(t *testing.T) {
+	home := lockedTestHome(t)
+	r := Request{Prompt: "first", Transport: "acp", Kind: "light", Workspace: t.TempDir()}
+	j, e := Submit(r)
+	queueTestNoErr(t, e)
+	jobs, e := queueReadHot(home)
+	queueTestNoErr(t, e)
+	jobs[0].State = queueStateRunning
+	jobs[0].Session = "session"
+	jobs[0].UsedTransport = "acp"
+	jobs[0].Model = "gemini-helium-high"
+	queueTestNoErr(t, queueWriteJobs(home, jobs))
+	r.Continue = j.ID
+	r.Prompt = "follow"
+	next, e := Submit(r)
+	queueTestNoErr(t, e)
+	if next.State != queueStateQueued || len(next.Request.Depends) != 1 || next.Request.Depends[0] != j.ID || next.Request.Model != jobs[0].Model {
+		t.Fatal(next)
+	}
+	if _, e = Submit(r); e == nil {
+		t.Fatal("duplicate continuation")
+	}
+	pair := []Job{jobs[0], next}
+	if queueDepsSucceeded(pair, map[string]int{j.ID: 0}, next.Request.Depends) {
+		t.Fatal("overlap")
+	}
+	pair[0].State = queueStateSucceeded
+	if !queueDepsSucceeded(pair, map[string]int{j.ID: 0}, next.Request.Depends) {
+		t.Fatal("stuck")
+	}
+	pair[0].State = queueStateFailed
+	queuePropagateBlocked(pair, time.Now())
+	if pair[1].State != queueStateBlocked {
+		t.Fatal("failed parent")
+	}
+}

@@ -6,7 +6,7 @@ import (
 	"time"
 )
 
-var errContinuation = errors.New("continue requires the latest successful or interrupted ACP job in this workspace; use -transport acp")
+var errContinuation = errors.New("continue requires the latest running (queued follow-up), successful or interrupted ACP job in this workspace; use -transport acp")
 
 // Resolve a Relay ID under the queue lock. Never take a provider session ID from a client.
 func resolveContinuation(home string, r *Request) error {
@@ -16,17 +16,21 @@ func resolveContinuation(home string, r *Request) error {
 	if !queueValidID(r.Continue) || r.Demo || r.Transport != "acp" {
 		return errContinuation
 	}
-	prev, found, err := storeQueueReadSummaryIfExists(home, r.Continue)
-	if err != nil {
-		return err
-	}
-	p := prev.Job
-	if !found || p.Session == "" || !sameProject(p.Request, *r) || p.Request.Workspace != r.Workspace || (p.State != queueStateSucceeded && p.State != queueStateInterrupted) {
-		return errContinuation
-	}
 	jobs, err := queueReadJobs(home)
 	if err != nil {
 		return err
+	}
+	var p Job
+	found := false
+	for _, job := range jobs {
+		if job.ID == r.Continue {
+			p = job
+			found = true
+			break
+		}
+	}
+	if pending(p) > 0 || p.Mail.Steering || !found || p.Session == "" || !sameProject(p.Request, *r) || p.Request.Workspace != r.Workspace || p.Cancel || (p.State != queueStateSucceeded && p.State != queueStateInterrupted && p.State != queueStateRunning) {
+		return errContinuation
 	}
 	for _, j := range jobs {
 		if j.Request.Continue == p.ID && (j.Session != "" || j.State == queueStateRunning || j.State == queueStateQueued) {
@@ -34,6 +38,15 @@ func resolveContinuation(home string, r *Request) error {
 		}
 	}
 
+	if p.State == queueStateRunning {
+		r.Depends, err = queueNormalizeDepends(append(r.Depends, p.ID))
+		if err != nil {
+			return err
+		}
+		if r.Model == "" {
+			r.Model = p.Model
+		}
+	}
 	return nil
 }
 
@@ -42,6 +55,7 @@ type acpJob struct {
 	resume     string
 	checkpoint func(string) error
 	recovered  bool
+	stopped    bool
 }
 
 func saveACPSession(home, id, sid string) error {

@@ -53,6 +53,7 @@ read -r prompt
 case "$prompt" in *session/prompt*example*) ;; *) exit 1;; esac
 echo prompt >> "$ACP_EVENTS"
 case "$ACP_CASE" in
+ confirmed|user) read -r cancel;case "$cancel" in *session/cancel*) echo '{"jsonrpc":"2.0","id":4,"result":{"stopReason":"cancelled"}}';;esac;exit 0;;
  cancel) read -r cancel; case "$cancel" in *session/cancel*)echo canceled >> "$ACP_EVENTS";;esac;exit 0;;
  unsupportedLate) echo '{"jsonrpc":"2.0","id":4,"error":{"code":-32601,"message":"secret"}}';exit 0;;
  permission) echo '{"jsonrpc":"2.0","id":11,"method":"session/request_permission","params":{"sessionId":"a"}}';read -r denial;exit 0;;

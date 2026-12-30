@@ -188,8 +188,8 @@ func TestProviderSelectErrors(t *testing.T) {
 		cfg  providerTestAgyConfig
 	}{
 		{
-			name: "reject_explicit_claude",
-			req:  Request{Prompt: "hello", Kind: "standard", Model: "claude-sonnet-4-6"},
+			name: "reject_undiscovered_claude",
+			req:  Request{Prompt: "hello", Kind: "standard", Model: "claude-not-listed"},
 			cfg: providerTestAgyConfig{
 				modelsOut: providerTestModels,
 				usageOut:  claudeUsage,
@@ -463,8 +463,22 @@ func TestHydrogenSelection(t *testing.T) {
 		}
 	}
 	for _, bad := range []string{"other-hydrogen-high", "gemini-4-hydrogenous-high", "gemini-4-hydrogen-high --unsafe"} {
-		if providerIsSupportedGemini(bad) {
+		if _, err := providerSelectModel(providerParseModels([]byte(providerTestModels)), "standard", bad, 1, false); err == nil {
 			t.Fatal(bad)
+		}
+	}
+}
+
+func TestDiscoveredExplicitModels(t *testing.T) {
+	for _, id := range []string{"gemini-helium-high", "claude-sonnet-5-5-medium", "gpt-5"} {
+		u := providerTestUsageJSON(.61, .8)
+		if id[0] != 'g' || strings.HasPrefix(id, "gpt-") {
+			u = strings.ReplaceAll(u, "Gemini Models", "Claude and GPT models")
+		}
+		providerTestInstallAgy(t, providerTestAgyConfig{modelsOut: id + "  Model", usageOut: u})
+		got, err := Select(context.Background(), Request{Kind: "standard", Model: id, Prompt: "test"})
+		if err != nil || got.Model != id || got.Remaining != .61 {
+			t.Fatalf("%s %+v %v", id, got, err)
 		}
 	}
 }

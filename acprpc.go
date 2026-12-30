@@ -138,7 +138,7 @@ func (r *acpRPC) call(ctx context.Context, id int, method string, params any) (j
 			}
 			if hasErr {
 				if msg.Error.Code == 429 || exitHint(msg.Error.Message) == "rate_limited" {
-					return nil, errRateLimited
+					return nil, retryDelayError(msg.Error.Data)
 				}
 				if msg.Error.Code == -32601 {
 					return nil, errACPUnsupported
@@ -148,4 +148,19 @@ func (r *acpRPC) call(ctx context.Context, id int, method string, params any) (j
 			return append(json.RawMessage(nil), res...), nil
 		}
 	}
+}
+
+// Accept only a structured, positive integer duration in seconds.
+type retryDelay struct{ d time.Duration }
+
+func (*retryDelay) Error() string { return errRateLimited.Error() }
+func (*retryDelay) Unwrap() error { return errRateLimited }
+func retryDelayError(data json.RawMessage) error {
+	var v struct {
+		Seconds int64 `json:"retry_after"`
+	}
+	if json.Unmarshal(data, &v) != nil || v.Seconds <= 0 || v.Seconds > int64((1<<63-1)/time.Second) {
+		return errRateLimited
+	}
+	return &retryDelay{time.Duration(v.Seconds) * time.Second}
 }

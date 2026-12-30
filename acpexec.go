@@ -152,7 +152,9 @@ func executeACP(ctx context.Context, prompt, model string, notify func(string) e
 		}
 		result, e := rpc.call(ctx, 4, "session/prompt", params)
 		if ctx.Err() != nil {
-			if sent {
+			if sent && job != nil {
+				job.stopped = confirmACPStop(&rpc, sid)
+			} else if sent {
 				stop, release := context.WithTimeout(context.Background(), 250*time.Millisecond)
 				defer release()
 				_ = acpSend(stop, w, map[string]any{"jsonrpc": "2.0", "method": "session/cancel", "params": map[string]string{"sessionId": sid}})
@@ -188,7 +190,7 @@ func executeACP(ctx context.Context, prompt, model string, notify func(string) e
 		return text, nil
 	}
 	if errors.Is(err, errRateLimited) {
-		return "", errRateLimited
+		return "", err
 	}
 	if errors.Is(err, errACPDenied) {
 		return "", errACPDenied

@@ -66,7 +66,7 @@ func failureCodeFromErrChain(err error, depth int) string {
 func failureCodeFromMessage(raw string) string {
 	msg := strings.TrimSpace(raw)
 	switch msg {
-	case "gemini quota at or below 10% threshold":
+	case "model quota at or below 10% threshold", "gemini quota at or below 10% threshold":
 		return failureCodeQuotaLow
 	case "requested model not found",
 		"no eligible gemini model available",
@@ -76,7 +76,7 @@ func failureCodeFromMessage(raw string) string {
 		return failureCodeModelUnavailable
 	case "agy response reported denied actions":
 		return failureCodePermissionDenied
-	case "invalid usage json",
+	case "invalid usage json", "missing requested model usage group", "duplicate model usage group",
 		"usage query did not succeed",
 		"duplicate Gemini Models usage group",
 		"missing Gemini Models usage group",

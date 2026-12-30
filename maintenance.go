@@ -63,7 +63,15 @@ func cliCmdAccept(args []string, stdout io.Writer) error {
 				return err
 			}
 		}
-		return storeAccept(home, id)
+		if err := storeAccept(home, id); err != nil {
+			return err
+		}
+		sum, ok, e := storeQueueReadSummaryIfExists(home, id)
+		if e != nil || !ok || !sum.AcceptedAt.IsZero() {
+			return e
+		}
+		sum.AcceptedAt = time.Now().UTC()
+		return storeAtomic(filepath.Join(home, storeQueueHistoryDir, id+".json"), sum)
 	}); err != nil {
 		return err
 	}

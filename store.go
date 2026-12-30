@@ -550,6 +550,9 @@ func storeAccept(home, id string) error {
 			return nil
 		}
 		art.Request.Prompt = ""
+		for i := range art.Mail.Messages {
+			art.Mail.Messages[i].Text = ""
+		}
 		art.Request.Targets = nil
 		return storeAtomic(filepath.Join(home, storeQueueArtifactsDir, id+".json"), art)
 	}
@@ -574,6 +577,9 @@ func storeAccept(home, id string) error {
 				return nil
 			}
 			art.Request.Prompt = ""
+			for i := range art.Mail.Messages {
+				art.Mail.Messages[i].Text = ""
+			}
 			art.Request.Targets = nil
 			return storeAtomic(filepath.Join(home, storeQueueArtifactsDir, id+".json"), art)
 		}
@@ -916,12 +922,16 @@ func storeQueueLoadJobWithArtifact(home string, summary Job) (Job, error) {
 	if art.State != summary.State {
 		return Job{}, fmt.Errorf("artifact %s state mismatch: got %s want %s", summary.ID, art.State, summary.State)
 	}
+	art.AcceptedAt = summary.AcceptedAt
 	return art, nil
 }
 
 func storeQueueStripBody(j Job) Job {
 	c := queueCloneJob(j)
 	c.Request.Prompt = ""
+	for i := range c.Mail.Messages {
+		c.Mail.Messages[i].Text = ""
+	}
 	c.Request.Targets = nil
 	c.Output = ""
 	return c

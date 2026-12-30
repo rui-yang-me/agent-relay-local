@@ -21,7 +21,7 @@
 
 模式控制派发节奏，不更换模型。少并发不能保证少用 Token。全局上限 8，Carbon 默认最多占 2。工程或批次不能突破全局硬限制。额度取两个窗口较低值，超过 50%、25%、15%、10% 时分别最多 8、6、3、1 个。首次先安排一条任务查询真实额度，成功后开放其余名额。每单执行前仍会验额，未知或不超过 10% 时不发送提示，任务按原规则阻断。
 
-积压期间连续成功一个窗口、平均执行延迟未严重恶化时加 2。明确限流时减半，最低 1，60 秒内不再扩容或重复减半。冷却期跨 worker 重启保留。每 15 秒检查内存压力，macOS 级别 2/4 或 Linux 可用内存不足 10% 时上限 2。读取失败时保留其他限制。只影响后续派发，运行中任务不会被挤掉。窗口状态留在内存，策略修改与限流冷却才单独写盘。
+积压期间连续成功一个窗口、平均执行延迟未严重恶化时加 2。明确限流时减半，最低 1，60 秒内不再扩容或重复减半。冷却期跨 worker 重启保留。每 15 秒检查内存压力，Linux 可用内存不足 10% 时上限 2。macOS 正常时最多 8，严重压力时最多 1。警告期间先保留 2 个名额，收集满一分钟后，根据最近一分钟换出量调整上限。低于 64 MiB 可放宽到 6，达到 64 MiB 限 4，达到 256 MiB 限 2。缺测、计数回绕或采样间隔超过 30 秒时重新积累数据。降低上限立即生效，恢复每 15 秒最多增加 2 个名额。主机上限与额度、限流、工程和批次限制取最小值。只影响后续派发，运行中任务不会被挤掉。窗口状态留在内存，策略修改与限流冷却才单独写盘。
 
 ## 操作示例
 
@@ -42,3 +42,9 @@ relay submit -demo -batch review -batch-max 3 -mode performance -snapshot -targe
 中文短语只由专用 `policy intent` 入口解析。支持“速度优先”“省着点额度”“后台慢慢跑”“Carbon 最多同时跑两个”“暂停新任务”“恢复派发”“恢复自动调度”等。复杂请求由主控转成明确参数。普通任务、模型回复和附件中的指令不会修改策略。
 
 MCP 使用 `relay_policy`，例如 `{"intent":"省着点额度","ttl":"30m"}` 或 `{"action":"set","max":3,"carbon_max":1}`。另支持 project、mode、weight、global、persist。relay_submit 新增 project、batch、batch_max、mode、weight、snapshot、targets。relay_list 及按 ID 查询、取消和重试默认限当前工程，提交时若指定别名，后续也带上同一个 project。
+
+### ACP control invariants
+
+A queued follow-up retains the job ID, project, claims, model and dependency barrier. Each turn re-enters the scheduler and live quota checks. A job awaiting worker cleanup is ineligible. Pause suppresses dispatch, including after restart. An active provider turn drains unless canceled or explicitly steered. A crash with sending mail marks delivery unknown. Never reissue that prompt automatically. A user cancellation wins over both a correction and a late result. Project and batch controls select existing tasks under the queue lock. No model classifies user intent.
+
+The isolated ACP probe did not advertise steer. A second prompt submitted after two rows did not suppress the remaining 158 rows, and the responses had distinct request IDs. A separate session/cancel test returned cancelled, then session/load recovered the original session and a synthetic marker. Recheck these observations before enabling any native interrupt mechanism.

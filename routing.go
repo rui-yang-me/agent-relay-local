@@ -6,7 +6,7 @@ const conserveAt = 0.25
 
 func validKind(k string) bool {
 	switch k {
-	case "auto", "light", "standard", "design", "complex":
+	case "auto", "light", "standard", "multi", "design", "complex":
 		return true
 	}
 	return false
@@ -29,9 +29,15 @@ func resolveKind(kind, prompt string) string {
 	switch {
 	case has("架构设计", "架构方案", "方案设计", "设计方案", "系统设计", "architecture design", "system design", "design the architecture"):
 		return "design"
-	case has("并发", "竞态", "死锁", "时序", "状态机", "跨文件", "跨模块实现", "根因", "故障恢复", "复杂实现", "race condition", "deadlock", "concurrency", "concurrent", "state machine", "cross-file", "root cause"):
+	case has("并发", "竞态", "死锁", "时序", "状态机", "根因", "故障恢复", "复杂实现", "race condition", "deadlock", "concurrency", "concurrent", "state machine", "root cause"):
 		return "complex"
-	case has("架构", "方案取舍", "跨模块", "设计一个", "architecture", "trade-off", "tradeoff", "cross-module"):
+	case has("跨模块设计", "跨模块拆分", "架构", "方案取舍", "设计一个", "architecture", "trade-off", "tradeoff"):
+		return "design"
+	case has("跨文件", "跨模块", "跨页面", "cross-module", "cross-file", "multi-module"):
+		return "multi"
+	case has("简单修复", "小修复", "补充测试", "补充回归", "补测试", "补表单测试", "补充用例", "枚举字段", "simple fix", "add tests", "add regression tests"):
+		return "light"
+	case has("系统方案"):
 		return "design"
 	case has("修复", "实现", "回归", "编写测试", "审查", "review", "implement", "regression", "bugfix"):
 		return "standard"
