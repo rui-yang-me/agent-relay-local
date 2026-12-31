@@ -3,6 +3,7 @@ package main
 import "time"
 
 type Request struct {
+	fileCount   int
 	managed     bool
 	ProjectRoot string   `json:"project_root,omitempty"`
 	Project     string   `json:"project,omitempty"`
@@ -33,6 +34,10 @@ type RelayUsage struct {
 }
 
 type Job struct {
+	Evidence *Receipt `json:"assessment,omitempty"`
+
+	WaitMS       map[string]int64 `json:"wait_ms,omitempty"`
+	Capacity     []capacityChange `json:"capacity_changes,omitempty"`
 	Verification string           `json:"verification,omitempty"`
 	Stages       map[string]int64 `json:"stages_ms,omitempty"`
 	AcceptedAt   time.Time        `json:"accepted_at,omitzero"`

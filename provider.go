@@ -123,6 +123,14 @@ func selectWithProgress(ctx context.Context, r Request, phase func(string) error
 		return Choice{}, errors.New("invalid model")
 	}
 
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	type result struct {
+		data []byte
+		err  error
+	}
+	quota := make(chan result, 1)
+	go func() { data, err := providerRunQuery(ctx, "usage", "--json"); quota <- result{data, err} }()
 	modelsOut, err := providerRunQuery(ctx, "models")
 	if err != nil {
 		return Choice{}, err
@@ -130,6 +138,7 @@ func selectWithProgress(ctx context.Context, r Request, phase func(string) error
 	discovered := providerParseModels(modelsOut)
 	if reqModel != "" {
 		if _, ok := discovered[reqModel]; !ok {
+			invalidatePreflight()
 			return Choice{}, errors.New("requested model not found")
 		}
 	}
@@ -138,15 +147,25 @@ func selectWithProgress(ctx context.Context, r Request, phase func(string) error
 			return Choice{}, err
 		}
 	}
-	usageOut, err := providerRunQuery(ctx, "usage", "--json")
+	q := <-quota
+	usageOut, err := q.data, q.err
 	if err != nil {
 		return Choice{}, err
+	}
+	if ctx.Err() != nil {
+		return Choice{}, ctx.Err()
 	}
 	rem, reset, err := providerUsageFor(usageOut, reqModel)
 	if err != nil {
 		return Choice{}, err
 	}
+	if info, ok := ctx.Value(selectionKey{}).(*selection); ok {
+		*info = selection{discovered, kind, smallCheck(r)}
+	}
 	model, err := providerSelectModel(discovered, kind, reqModel, rem, smallCheck(r))
+	if err != nil {
+		invalidatePreflight()
+	}
 	if err != nil {
 		return Choice{}, err
 	}
@@ -472,7 +491,7 @@ func providerAllowedFinishReason(reason string) bool {
 }
 
 func providerRunQuery(ctx context.Context, args ...string) ([]byte, error) {
-	return shareQuery(ctx, strings.Join(args, "\x00"), func(ctx context.Context) ([]byte, error) {
+	return cachedQuery(ctx, strings.Join(args, "\x00"), func(ctx context.Context) ([]byte, error) {
 		return livePreflight(ctx, strings.Join(args, "\x00"), func(ctx context.Context) ([]byte, error) {
 			return retryQuery(ctx, providerQueryTimeout, providerQueryRetryDelay, func(attempt context.Context) ([]byte, error) {
 				return providerRunAgy(attempt, os.TempDir(), providerMaxQueryOutput, args...)

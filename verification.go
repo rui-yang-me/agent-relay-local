@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 )
 
 // Generation is a transport result. Only the supervising offline runner can
@@ -14,6 +15,7 @@ type validationKey struct{}
 type validationRun struct {
 	mu       sync.Mutex
 	attempts map[string][]string
+	results  map[string]string
 }
 
 func withValidation(ctx context.Context) (context.Context, *validationRun) {
@@ -52,6 +54,15 @@ func (v *validationRun) finish(cause error) error {
 				if i < len(ids)-1 {
 					s.Verification = "superseded"
 				}
+				if r := s.Evidence; r != nil {
+					r.Task = ids[0]
+					r.Attempt = i + 1
+					r.CheckedAt = time.Now().UTC()
+					r.Verdict = v.results[id]
+					if cause == nil && i == len(ids)-1 && r.Verdict == "" {
+						r.Verdict = "combined_pass"
+					}
+				}
 				sums = append(sums, s)
 			}
 		}
@@ -60,6 +71,7 @@ func (v *validationRun) finish(cause error) error {
 				return err
 			}
 		}
+		recordQuality(h, sums)
 		return nil
 	})
 	return errors.Join(cause, e)

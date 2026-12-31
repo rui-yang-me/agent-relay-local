@@ -15,6 +15,7 @@ type schedulerKey struct{}
 type observation struct {
 	wait              time.Duration
 	id, channel, code string
+	model             string
 	aborted           bool
 	quota             float64
 	success, limited  bool
@@ -22,18 +23,20 @@ type observation struct {
 	group             string
 }
 type scheduler struct {
-	gates     map[string]*outageGate
-	active    map[string]context.CancelFunc // A returning worker still owns its slot until doneCh.
-	window    adaptiveWindow
-	groups    map[string]*adaptiveWindow
-	fair      fairPicker
-	events    chan observation
-	remaining float64
-	sampled   time.Time
-	pressure  bool
-	memory    memoryWindow
-	memoryCap int
-	checkAt   time.Time
+	gatesDirty bool
+	telemetry  scheduleTrace
+	gates      map[string]*outageGate
+	active     map[string]context.CancelFunc // A returning worker still owns its slot until doneCh.
+	window     adaptiveWindow
+	groups     map[string]*adaptiveWindow
+	fair       fairPicker
+	events     chan observation
+	remaining  float64
+	sampled    time.Time
+	pressure   bool
+	memory     memoryWindow
+	memoryCap  int
+	checkAt    time.Time
 }
 
 func carbon(r Request) bool {
@@ -105,18 +108,47 @@ func (s *scheduler) observe(now time.Time, e observation, backlog bool) {
 		if e.aborted {
 			code = "canceled"
 		}
-		gate := s.gate(e.channel)
-		gate.finish(e.id, code, now)
-		if e.limited && e.wait > 0 && gate.until.Before(now.Add(e.wait)) {
-			gate.open = true
-			gate.until = now.Add(e.wait)
-			gate.probing = false
-			gate.probe = ""
+		for _, g := range s.gates {
+			if g.probe == e.id {
+				s.gatesDirty = true
+			}
+		}
+		scope := e.channel
+		if e.model != "" && code == "rate_limited" {
+			scope = poolKey(e.model)
+		}
+		if e.model != "" && code == failureCodeModelUnavailable {
+			scope = "model:" + e.model
+		}
+		// A single outcome can own several half-open permits. Unknown outcomes
+		// release unrelated permits but never count as successful probes.
+		for k, g := range s.gates {
+			if k != scope && g.probe == e.id {
+				other := "canceled"
+				if code == "" && e.success {
+					other = ""
+				}
+				g.finish(e.id, other, now)
+			}
+		}
+		gate := s.gate(scope)
+		before := gate.core().Peek(now)
+		if e.limited && e.wait > 0 {
+			gate.limit(e.id, e.wait, now)
+		} else {
+			gate.finish(e.id, code, now)
+		}
+		after := gate.core().Peek(now)
+		if before.OpenGen != after.OpenGen || before.State != after.State || before.Until != after.Until {
+			s.gatesDirty = true
 		}
 	}
 	if e.aborted {
 		return
 	}
+	if e.limited && e.model != "" {
+		return
+	} // pool cooldown owns this rate limit
 	s.window.observe(now, e.success, e.limited, backlog, e.latency)
 	s.group(e.group).observe(now, e.success, e.limited, backlog, e.latency)
 	if i := strings.LastIndexByte(e.group, '/'); i >= 0 && i < len(e.group)-1 {
@@ -125,7 +157,13 @@ func (s *scheduler) observe(now time.Time, e observation, backlog bool) {
 }
 func (s *scheduler) next(jobs []Job, byID map[string]int, b policyBook, now time.Time) int {
 	global := b.get(globalScope, now)
+	s.telemetry.begin(now, jobs)
 	if global.Paused {
+		for _, j := range jobs {
+			if j.State == queueStateQueued {
+				s.telemetry.mark(j.ID, "global_pause", now)
+			}
+		}
 		return -1
 	}
 	var running []Request
@@ -152,16 +190,35 @@ func (s *scheduler) next(jobs []Job, byID map[string]int, b policyBook, now time
 	idx := map[string]int{}
 	// Each project is considered once, irrespective of its number of batches.
 	for i, j := range jobs {
-		if j.State != queueStateQueued || s.active[j.ID] != nil || j.Mail.Paused || j.Cancel || !queueDepsSucceeded(jobs, byID, j.Request.Depends) {
+		if j.State != queueStateQueued || j.Cancel {
+			continue
+		}
+		wait := func(reason string) { s.telemetry.mark(j.ID, reason, now) }
+		if s.active[j.ID] != nil {
+			wait("worker_exit")
+			continue
+		}
+		if j.Evidence != nil && j.Evidence.RetryAfter.After(now) && j.Evidence.RetryAfter.Sub(now) <= time.Minute {
+			wait("quality_wait")
+			continue
+		}
+		if j.Mail.Paused {
+			wait("paused")
+			continue
+		}
+		if !queueDepsSucceeded(jobs, byID, j.Request.Depends) {
+			wait("dependency")
 			continue
 		}
 		r := dispatchRequest(j)
-		if !r.Demo && !s.gate(r.Transport).allow(now) {
+		if !r.Demo && !s.available(r, now) {
+			wait("cooldown")
 			continue
 		}
 		k := projectOf(r)
 		l := b.get(k, now)
 		if l.Paused {
+			wait("project_pause")
 			continue
 		}
 		rem := s.remaining
@@ -170,6 +227,7 @@ func (s *scheduler) next(jobs []Job, byID map[string]int, b policyBook, now time
 		} else if rem == 0 || now.Sub(s.sampled) > 30*time.Second {
 			// Allow only a single real preflight until its live quota is known.
 			if probing {
+				wait("quota_probe")
 				continue
 			}
 			if rem == 0 {
@@ -197,19 +255,41 @@ func (s *scheduler) next(jobs []Job, byID map[string]int, b policyBook, now time
 		if s.memoryCap > 0 {
 			cap = min(cap, s.memoryCap)
 		}
-		if len(running) >= min(cap, positive(global.Max, 8)) || counts[k] >= positive(l.Max, 8) {
+		limit := min(cap, positive(global.Max, 8))
+		why := "adaptive"
+		switch {
+		case limit == positive(global.Max, 8) && global.Max > 0:
+			why = "global"
+		case limit == s.memoryCap && s.memoryCap > 0 || s.pressure && limit == 2:
+			why = "memory"
+		case limit == quotaCap(rem) && limit < 8:
+			why = "quota"
+		case s.window.degrade:
+			why = "cooldown"
+		}
+		s.telemetry.capacity(j.ID, limit, why, now)
+		if len(running) >= limit {
+			wait(why)
+			continue
+		}
+		if counts[k] >= positive(l.Max, 8) {
+			wait("project")
 			continue
 		}
 		if carbon(r) && (totalCarbon >= positive(global.Carbon, 2) || counts[k+"/#carbon"] >= positive(l.Carbon, 8)) {
+			wait("model")
 			continue
 		}
 		if counts[groupFor(r)] >= positive(r.BatchMax, 8) {
+			wait("batch")
 			continue
 		}
 		if l.Mode != "" && r.Mode == "" && counts[k] >= s.group(k+"/").capacity(now, l.Mode, rem, s.pressure) {
+			wait("project_mode")
 			continue
 		}
 		if r.Mode != "" && counts[groupFor(r)] >= s.group(groupFor(r)).capacity(now, m, rem, s.pressure) {
+			wait("batch_mode")
 			continue
 		}
 		conflict := false
@@ -220,8 +300,10 @@ func (s *scheduler) next(jobs []Job, byID map[string]int, b policyBook, now time
 			}
 		}
 		if conflict {
+			wait("write_conflict")
 			continue
 		}
+		wait("fairness")
 		weight := weightFor(r, l)
 		if _, seen := idx[k]; !seen {
 			idx[k] = i
@@ -240,6 +322,7 @@ type cooldown struct {
 }
 
 func (s *scheduler) restore(home string) {
+	s.loadGates(home, time.Now())
 	raw, e := storeQueueReadFileNoSymlink(filepath.Join(home, "cooldown.json"))
 	var c cooldown
 	if e == nil && json.Unmarshal(raw, &c) == nil && c.Limit >= 1 && c.Limit <= 8 && time.Now().Before(c.Until) {
@@ -250,10 +333,15 @@ func (s *scheduler) restore(home string) {
 }
 func (s *scheduler) update(home string, now time.Time, jobs []Job) error {
 	prior := s.window.Until
+	dirty := false
 	for {
 		select {
 		case e := <-s.events:
 			s.observe(now, e, queueHasQueued(jobs))
+			if e.id != "" {
+				dirty = dirty || s.gatesDirty
+				s.gatesDirty = false
+			}
 		default:
 			if len(s.groups) > 0 {
 				live := map[string]bool{}
@@ -267,6 +355,11 @@ func (s *scheduler) update(home string, now time.Time, jobs []Job) error {
 					if !live[key] {
 						delete(s.groups, key)
 					}
+				}
+			}
+			if dirty {
+				if err := s.saveGates(home, now); err != nil {
+					return err
 				}
 			}
 			if prior != s.window.Until {

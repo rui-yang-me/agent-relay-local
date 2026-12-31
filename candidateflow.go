@@ -27,7 +27,9 @@ func (s *scheduler) gate(channel string) *outageGate {
 func (s *scheduler) beginGate(j Job, now time.Time) {
 	r := dispatchRequest(j)
 	if !r.Demo {
-		s.gate(r.Transport).start(j.ID, now)
+		for _, k := range gateKeys(r) {
+			s.gate(k).start(j.ID, now)
+		}
 	}
 }
 func (s *scheduler) cooling(now time.Time) bool {

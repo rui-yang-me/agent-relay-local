@@ -147,7 +147,13 @@ func TestFailureStageAndNoReplay(t *testing.T) {
 			}
 			raw, err := os.ReadFile(log)
 			queueTestNoErr(t, err)
-			if strings.Count(string(raw), "\n") != tc.calls {
+			// 模型和额度并行。前者失败时后者可能已发出，但绝不允许推理或重发。
+			if tc.name == "model_query" {
+				rest := strings.Replace(string(raw), "models\n", "", 1)
+				if rest != "" && rest != "usage --json\n" || rest == string(raw) {
+					t.Fatalf("unexpected calls %s", raw)
+				}
+			} else if strings.Count(string(raw), "\n") != tc.calls {
 				t.Fatalf("unexpected calls %s", raw)
 			}
 		})

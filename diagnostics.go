@@ -9,6 +9,8 @@ import (
 )
 
 type JobDiagnostics struct {
+	WaitMS     map[string]int64 `json:"wait_ms,omitempty"`
+	Capacity   []capacityChange `json:"capacity_changes,omitempty"`
 	Delivery   string           `json:"delivery"`
 	Wait       string           `json:"wait_advice,omitempty"`
 	Stages     map[string]int64 `json:"stages_ms,omitempty"`
@@ -35,7 +37,7 @@ type JobDiagnostics struct {
 }
 
 func diagnostics(j Job) JobDiagnostics {
-	return JobDiagnostics{Delivery: delivery(j), Wait: waitAdvice(j, time.Now()), Stages: j.Stages, AcceptedAt: j.AcceptedAt, Pending: pending(j), Paused: j.Mail.Paused, Steering: j.Mail.Steering, Project: j.Request.Project, Batch: j.Request.Batch, Mode: j.Request.Mode, Continue: j.Request.Continue, Recovered: j.Recovered, Usage: j.Usage, Transport: j.Request.Transport, UsedTransport: j.UsedTransport, Fallback: j.Fallback, Progress: jobProgress(j, time.Now()), Failure: j.Failure, FailedAt: j.FailedAt, Format: j.Request.Format}
+	return JobDiagnostics{WaitMS: j.WaitMS, Capacity: j.Capacity, Delivery: delivery(j), Wait: waitAdvice(j, time.Now()), Stages: j.Stages, AcceptedAt: j.AcceptedAt, Pending: pending(j), Paused: j.Mail.Paused, Steering: j.Mail.Steering, Project: j.Request.Project, Batch: j.Request.Batch, Mode: j.Request.Mode, Continue: j.Request.Continue, Recovered: j.Recovered, Usage: j.Usage, Transport: j.Request.Transport, UsedTransport: j.UsedTransport, Fallback: j.Fallback, Progress: jobProgress(j, time.Now()), Failure: j.Failure, FailedAt: j.FailedAt, Format: j.Request.Format}
 }
 
 func validFormat(s string) bool { return s == "" || s == "text" || s == "json" || s == "go" }

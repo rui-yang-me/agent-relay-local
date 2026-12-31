@@ -201,6 +201,7 @@ func runRepoLoop(ctx context.Context, w io.Writer, p repoPlan, dir string, check
 		}
 	}
 	log, ok, err := check()
+	cleanBaseline := ok && err == nil
 	classify(0, nil, "baseline", log, ok, err)
 	if err != nil {
 		return err
@@ -276,6 +277,9 @@ func runRepoLoop(ctx context.Context, w io.Writer, p repoPlan, dir string, check
 		record(n, ids, "apply", "pass", "")
 		log, ok, err = check()
 		classify(n, ids, "check", log, ok, err)
+		if cleanBaseline && err == nil && len(p.Jobs) == 1 && !p.generic {
+			noteResult(ctx, p.Jobs[0].Targets, ok, log)
+		}
 		if err != nil {
 			return err
 		}

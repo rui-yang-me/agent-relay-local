@@ -129,7 +129,7 @@ func isoAsk(ctx context.Context, w io.Writer, ws, dir string, files, targets []s
 		params[p] = span{len(prefix) + s.Start, len(prefix) + s.End}
 	}
 	vr, _ := ctx.Value(validationKey{}).(*validationRun)
-	req := Request{managed: vr != nil, Workspace: ws, Snapshot: true, Mode: "performance", Kind: resolveKind("auto", routingTask), Transport: "auto", Targets: params, Format: "edits", Prompt: prefix + block}
+	req := Request{fileCount: len(files), managed: vr != nil, Workspace: ws, Snapshot: true, Mode: "performance", Kind: resolveKind("auto", routingTask), Transport: "auto", Targets: params, Format: "edits", Prompt: prefix + block}
 	if len(req.Prompt) > queueMaxPromptBytes {
 		return nil, errors.New("snapshot too large")
 	}
@@ -322,6 +322,7 @@ func cliIsolate(args []string, w io.Writer) (result error) {
 		return nil
 	}
 	log, ok, e := check("baseline")
+	cleanBaseline := ok && e == nil
 	if e != nil {
 		return e
 	}
@@ -357,6 +358,9 @@ func cliIsolate(args []string, w io.Writer) (result error) {
 			return e
 		}
 		log, ok, e = check(fmt.Sprintf("implementation-%d", n))
+		if cleanBaseline && e == nil && len(tests) == 0 {
+			noteResult(ctx, targets, ok, log)
+		}
 		if e != nil {
 			return e
 		}

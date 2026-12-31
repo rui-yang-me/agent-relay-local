@@ -6,6 +6,7 @@ import (
 	"flag"
 	"io"
 	"os"
+	"time"
 )
 
 func mcpPolicyTool() mcpTool {
@@ -65,10 +66,11 @@ func schedulingArgs(r *Request, args map[string]json.RawMessage) error {
 }
 
 type projectCount struct {
-	Jobs      int        `json:"jobs"`
-	Succeeded int        `json:"succeeded"`
-	Unknown   int        `json:"unknown_usage"`
-	Usage     RelayUsage `json:"usage"`
+	Assessment *projectAssessment `json:"assessment,omitempty"`
+	Jobs       int                `json:"jobs"`
+	Succeeded  int                `json:"succeeded"`
+	Unknown    int                `json:"unknown_usage"`
+	Usage      RelayUsage         `json:"usage"`
 }
 
 func projectView(args []string, out io.Writer, stats bool) error {
@@ -96,6 +98,7 @@ func projectView(args []string, out io.Writer, stats bool) error {
 		return e
 	}
 	sums := map[string]projectCount{}
+	samples := map[string][]Job{}
 	views := []cliJobView{}
 	for _, j := range jobs {
 		k := projectOf(j.Request)
@@ -105,6 +108,9 @@ func projectView(args []string, out io.Writer, stats bool) error {
 		if !stats {
 			views = append(views, cliToJobView(j))
 			continue
+		}
+		if j.Request.Project != "" && !j.Request.Demo {
+			samples[k] = append(samples[k], j)
 		}
 		if storeQueueIsActiveState(j.State) {
 			continue
@@ -127,6 +133,12 @@ func projectView(args []string, out io.Writer, stats bool) error {
 		sums[k] = c
 	}
 	if stats {
+		for key, rows := range samples {
+			c := sums[key]
+			result := projectAssessmentFor(rows, time.Now())
+			c.Assessment = &result
+			sums[key] = c
+		}
 		return cliWriteJSON(out, sums)
 	}
 	return cliWriteJSON(out, views)

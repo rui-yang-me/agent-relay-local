@@ -1,6 +1,7 @@
 package main
 
 import (
+	a "agent-relay-local/internal/assessment"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -34,6 +35,8 @@ type cliRequestView struct {
 }
 
 type cliJobView struct {
+	Evidence    *Receipt `json:"assessment,omitempty"`
+	Attribution *a.Cause `json:"attribution,omitempty"`
 	JobDiagnostics
 	ID      string         `json:"id"`
 	Request cliRequestView `json:"request"`
@@ -584,7 +587,7 @@ func cliParseRequestArgs(cmd string, args []string, stdin io.Reader, requireProm
 	}
 
 	return Request{
-		ProjectRoot: options.ProjectRoot, Alias: options.Alias, Batch: options.Batch, BatchMax: options.BatchMax, Weight: options.Weight, Mode: options.Mode, Snapshot: options.Snapshot, Claims: claims, Continue: parent, Transport: transport,
+		fileCount: len(files), ProjectRoot: options.ProjectRoot, Alias: options.Alias, Batch: options.Batch, BatchMax: options.BatchMax, Weight: options.Weight, Mode: options.Mode, Snapshot: options.Snapshot, Claims: claims, Continue: parent, Transport: transport,
 		Targets:   targets,
 		Format:    format,
 		Prompt:    prompt,
@@ -908,8 +911,8 @@ func cliDedupeStrings(in []string) []string {
 
 func cliToJobView(j Job) cliJobView {
 	return cliJobView{
-		JobDiagnostics: diagnostics(j),
-		ID:             j.ID,
+		Attribution: attribution(j), Evidence: j.Evidence, JobDiagnostics: diagnostics(j),
+		ID: j.ID,
 		Request: cliRequestView{
 			Transport: j.Request.Transport,
 			Format:    j.Request.Format,

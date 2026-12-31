@@ -925,6 +925,7 @@ func storeQueueLoadJobWithArtifact(home string, summary Job) (Job, error) {
 	if art.State != summary.State {
 		return Job{}, fmt.Errorf("artifact %s state mismatch: got %s want %s", summary.ID, art.State, summary.State)
 	}
+	art.Evidence = summary.Evidence
 	art.Verification = summary.Verification
 	art.AcceptedAt = summary.AcceptedAt
 	return art, nil

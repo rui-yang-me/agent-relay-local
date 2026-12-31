@@ -221,7 +221,7 @@ func policyCommand(p policyInput, ws string) (any, error) {
 				}
 			}
 		}
-		result = map[string]any{"scope": key, "global": b.get(globalScope, now), "scope_policy": b.get(key, now), "settings": b[key], "running": running, "queued": queued, "default_mode": "auto", "initial": 4, "ceiling": 8, "default_carbon_max": 2}
+		result = map[string]any{"scope": key, "global": b.get(globalScope, now), "scope_policy": b.get(key, now), "settings": b[key], "running": running, "queued": queued, "default_mode": "auto", "initial": 4, "ceiling": 8, "default_carbon_max": 2, "quality_mode": qualityMode()}
 		return false, nil
 	})
 	return result, err

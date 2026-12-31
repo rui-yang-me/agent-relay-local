@@ -101,7 +101,7 @@ func Submit(r Request) (Job, error) {
 			return false, err
 		}
 		job := Job{
-			ID:      id,
+			Evidence: newReceipt(r, id), ID: id,
 			Request: queueCloneRequest(r),
 			State:   queueStateQueued,
 			Created: now,
@@ -261,7 +261,7 @@ func Retry(id string) (Job, error) {
 			return false, err
 		}
 		job := Job{
-			ID:      newID,
+			Evidence: retryReceipt(orig), ID: newID,
 			Request: queueCloneRequest(orig.Request),
 			State:   queueStateQueued,
 			Created: now,
@@ -395,6 +395,7 @@ func Worker() error {
 				if jobs[i].Stages == nil {
 					jobs[i].Stages = waitSplit(jobs[i], jobs, byID, now)
 				}
+				sched.telemetry.finish(&jobs[i], now)
 				sched.beginGate(jobs[i], now)
 				jobs[i].State = queueStateRunning
 				jobs[i].Phase, jobs[i].PhaseAt = "models", now
@@ -407,6 +408,13 @@ func Worker() error {
 				})
 			}
 
+			if len(active)+len(toStart) >= queueMaxConcurrency {
+				for _, j := range jobs {
+					if j.State == queueStateQueued {
+						sched.telemetry.mark(j.ID, "global", now)
+					}
+				}
+			}
 			if changed {
 				queuePropagateBlocked(jobs, now)
 				if err := queueWriteJobs(home, jobs); err != nil {
@@ -414,7 +422,7 @@ func Worker() error {
 				}
 			}
 
-			if len(active) > 0 || len(toStart) > 0 || (policyErr == nil && queueHasQueued(jobs) && (book.hasExpiry(now) || sched.cooling(now))) {
+			if len(active) > 0 || len(toStart) > 0 || (policyErr == nil && queueHasQueued(jobs) && (book.hasExpiry(now) || sched.cooling(now) || qualityWaiting(jobs, now))) {
 				idleSince = time.Time{}
 				return nil
 			}
@@ -446,7 +454,7 @@ func Worker() error {
 		for _, d := range toStart {
 			ctx, cancel := context.WithCancel(context.Background())
 			active[d.id] = cancel
-			go queueRunJob(context.WithValue(ctx, schedulerKey{}, sched.events), home, d.id, d.req, doneCh)
+			go queueRunJob(context.WithValue(context.WithValue(ctx, schedulerKey{}, sched.events), dispatchGateKey{}, &sched), home, d.id, d.req, doneCh)
 		}
 
 		select {
@@ -553,14 +561,18 @@ func queueRunJob(ctx context.Context, home, id string, req Request, doneCh chan<
 		}()
 		defer func() {
 			if !req.Demo && (ctx.Err() != nil || finalState == queueStateQueued) {
-				sendObservation(ctx, observation{id: id, channel: req.Transport, aborted: true})
+				sendObservation(ctx, observation{id: id, channel: req.Transport, model: finalModel, aborted: true})
 			} else if !req.Demo {
-				sendObservation(ctx, observation{id: id, channel: req.Transport, wait: delay, code: failure, success: finalState == queueStateSucceeded, limited: failure == "rate_limited", latency: time.Duration(executionMS) * time.Millisecond, group: groupFor(req)})
+				if failure == "rate_limited" || failure == failureCodeModelUnavailable || failure == failureCodeQuotaLow {
+					invalidatePreflight()
+				}
+				sendObservation(ctx, observation{id: id, channel: req.Transport, model: finalModel, wait: delay, code: failure, success: finalState == queueStateSucceeded, limited: failure == "rate_limited", latency: time.Duration(executionMS) * time.Millisecond, group: groupFor(req)})
 			}
 		}()
 		stage = "models"
 		clock.enter(stage, time.Now())
-		choice, err := selectWithProgress(ctx, queueCloneRequest(req), func(next string) error {
+		var info selection
+		choice, err := selectWithProgress(context.WithValue(ctx, selectionKey{}, &info), queueCloneRequest(req), func(next string) error {
 			stage = next
 			clock.enter(stage, time.Now())
 			if err := markPhase(home, id, next); err != nil {
@@ -571,6 +583,9 @@ func queueRunJob(ctx context.Context, home, id string, req Request, doneCh chan<
 		if err != nil {
 			finalState = queueStateBlocked
 			finalModel = choice.Model
+			if finalModel == "" {
+				finalModel = req.Model
+			}
 			failure = diagnoseError(err)
 			var rl *retryDelay
 			if errors.As(err, &rl) {
@@ -645,6 +660,23 @@ func queueRunJob(ctx context.Context, home, id string, req Request, doneCh chan<
 					finalState = queueStateQueued
 					return queueWriteJobs(home, jobs)
 				}
+				if e := checkSelection(ctx, home, &jobs[i], info, &choice, now); e != nil {
+					if !errors.Is(e, errQualityWait) {
+						return e
+					}
+					if jobs[i].Evidence == nil {
+						jobs[i].Evidence = newReceipt(req, id)
+					}
+					jobs[i].Evidence.RetryAfter = now.Add(time.Minute)
+					jobs[i].State = queueStateQueued
+					jobs[i].Phase = "queued"
+					jobs[i].Updated = now
+					finalState = queueStateQueued
+					canceled = true
+					return queueWriteJobs(home, jobs)
+				}
+				model = choice.Model
+				finalModel = model
 				if jobs[i].NextTurn {
 					m := jobs[i].Mail.Take()
 					if m == nil || jobs[i].Session == "" {
@@ -663,6 +695,10 @@ func queueRunJob(ctx context.Context, home, id string, req Request, doneCh chan<
 				}
 				if model != "" {
 					jobs[i].Phase, jobs[i].PhaseAt = "executing", now
+					if r := jobs[i].Evidence; r != nil {
+						r.Features.ModelTier = modelKey(model).Thinking
+						r.Features = r.Features.Normalize()
+					}
 					jobs[i].Model = model
 					jobs[i].Updated = now
 					return queueWriteJobs(home, jobs)
@@ -688,6 +724,7 @@ func queueRunJob(ctx context.Context, home, id string, req Request, doneCh chan<
 		clock.enter(stage, time.Now())
 		acpj.checkpoint = func(sid string) error { return saveACPSession(home, id, sid) }
 		execCtx := context.WithValue(withRelayUsage(ctx, &finalUsage), acpJobKey{}, &acpj)
+		epoch := observedEpoch(model)
 		execStart := time.Now()
 		out, transport, fellBack, err := executeRouted(execCtx, queueCloneRequest(req), choice, func(next string) error {
 			stage = next
@@ -720,6 +757,7 @@ func queueRunJob(ctx context.Context, home, id string, req Request, doneCh chan<
 		}
 		finalState = queueStateSucceeded
 		finalModel = model
+		verifiedModel(model, epoch)
 		finalOut = out
 	}()
 
@@ -738,6 +776,9 @@ func queueRunJob(ctx context.Context, home, id string, req Request, doneCh chan<
 				return nil
 			}
 			found = true
+			if finalState != queueStateSucceeded || jobs[i].Cancel || ctx.Err() != nil {
+				releaseQuality(home, jobs[i])
+			}
 			jobs[i].UsedTransport, jobs[i].Fallback = used, fallback
 			jobs[i].Recovered = acpj.recovered
 			jobs[i].ExecutionMS += executionMS
@@ -902,6 +943,10 @@ func queueCloneRequest(r Request) Request {
 }
 
 func queueCloneJob(j Job) Job {
+	if j.Evidence != nil {
+		e := *j.Evidence
+		j.Evidence = &e
+	}
 	j.Mail.Messages = append([]Letter(nil), j.Mail.Messages...)
 	j.Request = queueCloneRequest(j.Request)
 	if j.Usage != nil {
